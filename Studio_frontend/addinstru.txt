@@ -1,0 +1,421 @@
+import React, { useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Alert,
+  ActivityIndicator,
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+export default function AdicionarInstrutoraScreen({ navigation }) {
+  const [email, setEmail] = useState('');
+  const [cpfCnpj, setCpfCnpj] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [focusedInput, setFocusedInput] = useState(null);
+
+  const colors = {
+    dark: {
+      background: '#2c2c2e',
+      card: '#3a3a3c',
+      text: '#ffffff',
+      textSecondary: '#a8a8a8',
+      primary: '#00c853',
+      border: '#5a5a5c',
+    },
+    light: {
+      background: '#f5f5f5',
+      card: '#ffffff',
+      text: '#1c1c1e',
+      textSecondary: '#6c6c70',
+      primary: '#00c853',
+      border: '#e5e5ea',
+    },
+  };
+
+  const theme = isDarkMode ? colors.dark : colors.light;
+
+  // Formatar CPF: 000.000.000-00
+  const formatCPF = (text) => {
+    const cleaned = text.replace(/\D/g, '');
+    const limited = cleaned.slice(0, 11);
+    
+    if (limited.length <= 3) return limited;
+    if (limited.length <= 6) return `${limited.slice(0, 3)}.${limited.slice(3)}`;
+    if (limited.length <= 9) return `${limited.slice(0, 3)}.${limited.slice(3, 6)}.${limited.slice(6)}`;
+    return `${limited.slice(0, 3)}.${limited.slice(3, 6)}.${limited.slice(6, 9)}-${limited.slice(9)}`;
+  };
+
+  const handleCPFChange = (text) => {
+    setCpfCnpj(formatCPF(text));
+  };
+
+  const handleAddInstrutora = async () => {
+    // Validações
+    if (!email || !cpfCnpj || !password || !confirmPassword) {
+      Alert.alert('Erro', 'Preencha todos os campos');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      Alert.alert('Erro', 'As senhas não coincidem');
+      return;
+    }
+
+    if (password.length < 6) {
+      Alert.alert('Erro', 'Senha mínima de 6 caracteres');
+      return;
+    }
+
+    // Remover formatação do CPF para enviar apenas números
+    const cpfLimpo = cpfCnpj.replace(/\D/g, '');
+
+    if (cpfLimpo.length !== 11) {
+      Alert.alert('Erro', 'CPF inválido');
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const token = await AsyncStorage.getItem('@accessToken');
+
+      const response = await fetch('http://192.168.1.114:8000/api/instrutoras/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          email: email.toLowerCase().trim(),
+          cpf_cnpj: cpfLimpo,
+          password: password,
+          tipo: 'instrutora',
+        }),
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        Alert.alert(
+          'Sucesso! 🎉',
+          'Instrutora cadastrada com sucesso',
+          [
+            {
+              text: 'OK',
+              onPress: () => {
+                // Limpar campos
+                setEmail('');
+                setCpfCnpj('');
+                setPassword('');
+                setConfirmPassword('');
+                // Navegar de volta ou para lista de instrutoras
+                navigation.goBack();
+              },
+            },
+          ]
+        );
+      } else {
+        Alert.alert(
+          'Erro',
+          data.message || data.error || 'Erro ao cadastrar instrutora'
+        );
+      }
+    } catch (error) {
+      Alert.alert('Erro', 'Falha de conexão com o servidor');
+      console.error('Erro ao adicionar instrutora:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={[styles.container, { backgroundColor: theme.background }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+
+      {/* Header customizado */}
+      <View style={[styles.header, { backgroundColor: theme.card }]}>
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => navigation.goBack()}
+        >
+          <Text style={{ fontSize: 28, color: theme.text }}>‹</Text>
+        </TouchableOpacity>
+        <Text style={[styles.headerTitle, { color: theme.text }]}>
+          Adicionar Instrutora
+        </Text>
+        <View style={{ width: 44 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {/* Ícone e descrição */}
+        <View style={styles.iconContainer}>
+          <View style={[styles.iconCircle, { backgroundColor: theme.primary + '20' }]}>
+            <Text style={styles.iconText}>👩‍🏫</Text>
+          </View>
+          <Text style={[styles.description, { color: theme.textSecondary }]}>
+            Cadastre uma nova instrutora para o estúdio
+          </Text>
+        </View>
+
+        {/* Formulário */}
+        <View style={styles.formSpacing}>
+          {/* Email */}
+          <View style={styles.inputBlock}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              Email
+            </Text>
+            <TextInput
+              style={[
+                styles.inputLine,
+                {
+                  color: theme.text,
+                  borderBottomColor:
+                    focusedInput === 'email' ? theme.primary : theme.border,
+                },
+              ]}
+              placeholder="instrutora@email.com"
+              placeholderTextColor={theme.textSecondary}
+              value={email}
+              onChangeText={setEmail}
+              onFocus={() => setFocusedInput('email')}
+              onBlur={() => setFocusedInput(null)}
+              autoCapitalize="none"
+              keyboardType="email-address"
+            />
+          </View>
+
+          {/* CPF */}
+          <View style={styles.inputBlock}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              CPF
+            </Text>
+            <TextInput
+              style={[
+                styles.inputLine,
+                {
+                  color: theme.text,
+                  borderBottomColor:
+                    focusedInput === 'cpf' ? theme.primary : theme.border,
+                },
+              ]}
+              placeholder="000.000.000-00"
+              placeholderTextColor={theme.textSecondary}
+              value={cpfCnpj}
+              onChangeText={handleCPFChange}
+              onFocus={() => setFocusedInput('cpf')}
+              onBlur={() => setFocusedInput(null)}
+              keyboardType="numeric"
+            />
+          </View>
+
+          {/* Senha */}
+          <View style={styles.inputBlock}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              Senha
+            </Text>
+            <TextInput
+              style={[
+                styles.inputLine,
+                {
+                  color: theme.text,
+                  borderBottomColor:
+                    focusedInput === 'password' ? theme.primary : theme.border,
+                },
+              ]}
+              placeholder="Mínimo 6 caracteres"
+              placeholderTextColor={theme.textSecondary}
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              onFocus={() => setFocusedInput('password')}
+              onBlur={() => setFocusedInput(null)}
+            />
+          </View>
+
+          {/* Confirmar senha */}
+          <View style={styles.inputBlock}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              Confirmar senha
+            </Text>
+            <TextInput
+              style={[
+                styles.inputLine,
+                {
+                  color: theme.text,
+                  borderBottomColor:
+                    focusedInput === 'confirm' ? theme.primary : theme.border,
+                },
+              ]}
+              placeholder="Digite novamente"
+              placeholderTextColor={theme.textSecondary}
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              secureTextEntry
+              onFocus={() => setFocusedInput('confirm')}
+              onBlur={() => setFocusedInput(null)}
+            />
+          </View>
+
+          {/* Botão */}
+          <TouchableOpacity
+            style={[styles.button, { backgroundColor: theme.primary }]}
+            onPress={handleAddInstrutora}
+            disabled={loading}
+          >
+            {loading ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.buttonText}>Cadastrar Instrutora</Text>
+            )}
+          </TouchableOpacity>
+
+          {/* Botão Cancelar */}
+          <TouchableOpacity
+            style={[styles.cancelButton, { borderColor: theme.border }]}
+            onPress={() => navigation.goBack()}
+          >
+            <Text style={[styles.cancelButtonText, { color: theme.textSecondary }]}>
+              Cancelar
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Dark mode toggle */}
+        <TouchableOpacity
+          style={styles.themeToggle}
+          onPress={() => setIsDarkMode(!isDarkMode)}
+        >
+          <Text style={{ color: theme.text }}>
+            {isDarkMode ? '☀️ Modo Claro' : '🌙 Modo Escuro'}
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { 
+    flex: 1,
+  },
+
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 60,
+    paddingBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+
+  backButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  headerTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+  },
+
+  scrollContent: {
+    padding: 24,
+  },
+
+  iconContainer: {
+    alignItems: 'center',
+    marginBottom: 30,
+  },
+
+  iconCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+
+  iconText: {
+    fontSize: 40,
+  },
+
+  description: {
+    fontSize: 15,
+    textAlign: 'center',
+  },
+
+  formSpacing: {
+    marginTop: 20,
+  },
+
+  inputBlock: {
+    marginBottom: 32,
+  },
+
+  label: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+
+  inputLine: {
+    height: 44,
+    fontSize: 16,
+    borderBottomWidth: 1.5,
+    paddingVertical: 6,
+  },
+
+  button: {
+    height: 54,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+  },
+
+  buttonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+
+  cancelButton: {
+    height: 54,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 12,
+    borderWidth: 1.5,
+  },
+
+  cancelButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+  },
+
+  themeToggle: {
+    marginTop: 32,
+    alignItems: 'center',
+  },
+});

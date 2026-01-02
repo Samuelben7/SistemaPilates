@@ -1,0 +1,61 @@
+# ==========================
+# PYTHON / DJANGO
+# ==========================
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.sqlite3
+
+.env
+.env.*
+venv/
+env/
+.venv/
+pip-wheel-metadata/
+dist/
+build/
+
+# Django
+*.log
+media/
+staticfiles/
+local_settings.py
+
+# ==========================
+# REACT NATIVE / NODE
+# ==========================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+.expo/
+.expo-shared/
+web-build/
+
+# React Native
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/.idea/
+ios/Pods/
+ios/build/
+ios/*.xcworkspace
+ios/.xcode.env
+ios/.DS_Store
+
+# ==========================
+# IDE / SISTEMA
+# ==========================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ==========================
+# CACHE / TEMP
+# ==========================
+.cache/
+*.tmp

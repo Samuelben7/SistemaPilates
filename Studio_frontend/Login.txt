@@ -1,0 +1,295 @@
+import React, { useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Alert,
+  ActivityIndicator,
+  Image,
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+
+export default function LoginScreen({ navigation }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [focusedInput, setFocusedInput] = useState(null);
+
+  const colors = {
+    dark: {
+      background: '#2c2c2e',
+      text: '#ffffff',
+      textSecondary: '#a8a8a8',
+      primary: '#00c853',
+      border: '#5a5a5c',
+    },
+    light: {
+      background: '#f5f5f5',
+      text: '#1c1c1e',
+      textSecondary: '#6c6c70',
+      primary: '#00c853',
+      border: '#e5e5ea',
+    },
+  };
+
+  const theme = isDarkMode ? colors.dark : colors.light;
+
+  const handleLogin = async () => {
+    if (!email || !password) {
+      Alert.alert('Erro', 'Preencha todos os campos');
+      return;
+    }
+  
+    setLoading(true);
+  
+    try {
+      const response = await fetch('http://192.168.1.114:8000/api/login/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.toLowerCase().trim(),
+          password,
+        }),
+      });
+  
+      const data = await response.json();
+  
+      if (response.ok) {
+        // 🔐 Salva tokens
+        await AsyncStorage.setItem('@accessToken', data.access);
+        await AsyncStorage.setItem('@refreshToken', data.refresh);
+  
+        // 🚀 Vai para setup
+        navigation.replace('SetupScreen');
+      } else {
+        Alert.alert('Erro', 'Email ou senha inválidos');
+      }
+    } catch (error) {
+      Alert.alert('Erro', 'Falha de conexão');
+      console.log(error);
+    } finally {
+      setLoading(false);
+    }
+  };
+  
+
+  return (
+    <KeyboardAvoidingView
+      style={[styles.container, { backgroundColor: theme.background }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {/* Header */}
+        <View style={styles.header}>
+          <Text style={[styles.title, { color: theme.text }]}>
+            Olá novamente 👋
+          </Text>
+          <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
+            Faça login para continuar
+          </Text>
+        </View>
+
+        {/* 🔽 FORMULÁRIO */}
+        <View style={styles.formSpacing}>
+          {/* Email */}
+          <View style={styles.inputBlock}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              Email
+            </Text>
+            <TextInput
+              style={[
+                styles.inputLine,
+                {
+                  color: theme.text,
+                  borderBottomColor:
+                    focusedInput === 'email'
+                      ? theme.primary
+                      : theme.border,
+                },
+              ]}
+              placeholder="seu@email.com"
+              placeholderTextColor={theme.textSecondary}
+              value={email}
+              onChangeText={setEmail}
+              onFocus={() => setFocusedInput('email')}
+              onBlur={() => setFocusedInput(null)}
+              autoCapitalize="none"
+              keyboardType="email-address"
+            />
+          </View>
+
+          {/* Senha */}
+          <View style={styles.inputBlock}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              Senha
+            </Text>
+            <TextInput
+              style={[
+                styles.inputLine,
+                {
+                  color: theme.text,
+                  borderBottomColor:
+                    focusedInput === 'password'
+                      ? theme.primary
+                      : theme.border,
+                },
+              ]}
+              placeholder="Digite sua senha"
+              placeholderTextColor={theme.textSecondary}
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              onFocus={() => setFocusedInput('password')}
+              onBlur={() => setFocusedInput(null)}
+            />
+          </View>
+
+          {/* Esqueceu senha */}
+          <TouchableOpacity style={styles.forgotPassword}>
+            <Text style={{ color: theme.primary, fontWeight: '600' }}>
+              Esqueceu a senha?
+            </Text>
+          </TouchableOpacity>
+
+          {/* Botão */}
+          <TouchableOpacity
+            style={[styles.button, { backgroundColor: theme.primary }]}
+            onPress={handleLogin}
+            disabled={loading}
+          >
+            {loading ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.buttonText}>Entrar</Text>
+            )}
+          </TouchableOpacity>
+
+          {/* Cadastro */}
+          <TouchableOpacity
+            style={styles.linkContainer}
+            onPress={() => navigation.navigate('Register')}
+          >
+            <Text style={{ color: theme.textSecondary }}>
+              Ainda não tem conta?{' '}
+              <Text style={{ color: theme.primary, fontWeight: '600' }}>
+                Cadastre-se
+              </Text>
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* 🔽 LOGO */}
+        <View style={styles.footer}>
+          <Image
+            source={require('../assets/logo.png')}
+            style={styles.logo}
+            resizeMode="contain"
+          />
+        </View>
+
+        {/* Dark mode */}
+        <TouchableOpacity
+          style={styles.themeToggle}
+          onPress={() => setIsDarkMode(!isDarkMode)}
+        >
+          <Text style={{ color: theme.text }}>
+            {isDarkMode ? '☀️ Modo Claro' : '🌙 Modo Escuro'}
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+
+  scrollContent: {
+    padding: 24,
+    paddingTop: 60,
+  },
+
+  header: {
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+
+  title: {
+    fontSize: 32,
+    fontWeight: 'bold',
+  },
+
+  subtitle: {
+    fontSize: 16,
+    marginTop: 6,
+  },
+
+  formSpacing: {
+    marginTop: 70,
+  },
+
+  inputBlock: {
+    marginBottom: 32,
+  },
+
+  label: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+
+  inputLine: {
+    height: 44,
+    fontSize: 16,
+    borderBottomWidth: 1.5,
+    paddingVertical: 6,
+  },
+
+  forgotPassword: {
+    alignItems: 'flex-end',
+    marginBottom: 24,
+  },
+
+  button: {
+    height: 54,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  buttonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+
+  linkContainer: {
+    marginTop: 24,
+    alignItems: 'center',
+  },
+
+  footer: {
+    marginTop: 40,
+    alignItems: 'center',
+  },
+
+  logo: {
+    width: 60,
+    height: 60,
+  },
+
+  themeToggle: {
+    marginTop: 24,
+    alignItems: 'center',
+  },
+});
