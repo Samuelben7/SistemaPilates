@@ -27,6 +27,73 @@ const MESES = [
   'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
 ];
 
+// Funcao para calcular a Pascoa (algoritmo de Meeus/Jones/Butcher)
+const calcularPascoa = (ano) => {
+  const a = ano % 19;
+  const b = Math.floor(ano / 100);
+  const c = ano % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mes = Math.floor((h + l - 7 * m + 114) / 31);
+  const dia = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(ano, mes - 1, dia);
+};
+
+// Funcao para obter feriados de um ano (Nacionais + BA + Feira de Santana)
+const getFeriados = (ano) => {
+  const pascoa = calcularPascoa(ano);
+
+  // Funcao auxiliar para adicionar dias a uma data
+  const addDays = (date, days) => {
+    const result = new Date(date);
+    result.setDate(result.getDate() + days);
+    return result;
+  };
+
+  // Feriados moveis baseados na Pascoa
+  const carnaval = addDays(pascoa, -47);
+  const sextaSanta = addDays(pascoa, -2);
+  const corpusChristi = addDays(pascoa, 60);
+
+  return [
+    // Feriados Nacionais
+    { data: new Date(ano, 0, 1), nome: 'Confraternizacao Universal' },
+    { data: carnaval, nome: 'Carnaval' },
+    { data: addDays(carnaval, 1), nome: 'Carnaval' },
+    { data: sextaSanta, nome: 'Sexta-feira Santa' },
+    { data: new Date(ano, 3, 21), nome: 'Tiradentes' },
+    { data: new Date(ano, 4, 1), nome: 'Dia do Trabalhador' },
+    { data: corpusChristi, nome: 'Corpus Christi' },
+    { data: new Date(ano, 8, 7), nome: 'Independencia do Brasil' },
+    { data: new Date(ano, 9, 12), nome: 'Nossa Senhora Aparecida' },
+    { data: new Date(ano, 10, 2), nome: 'Finados' },
+    { data: new Date(ano, 10, 15), nome: 'Proclamacao da Republica' },
+    { data: new Date(ano, 11, 25), nome: 'Natal' },
+    // Feriado Estadual - Bahia
+    { data: new Date(ano, 6, 2), nome: 'Independencia da Bahia' },
+    // Feriado Municipal - Feira de Santana
+    { data: new Date(ano, 8, 18), nome: 'Aniversario de Feira de Santana' },
+  ];
+};
+
+// Verifica se uma data e feriado
+const isFeriado = (date) => {
+  const ano = date.getFullYear();
+  const feriados = getFeriados(ano);
+  return feriados.find(f =>
+    f.data.getDate() === date.getDate() &&
+    f.data.getMonth() === date.getMonth() &&
+    f.data.getFullYear() === date.getFullYear()
+  );
+};
+
 // Mapeamento de dia da semana do backend para JS
 const BACKEND_DIA_MAP = {
   0: 1, // Segunda -> Monday (1)
@@ -46,14 +113,18 @@ export default function AgendaInstrutoras({ navigation }) {
   const [selectedInstrutora, setSelectedInstrutora] = useState(null);
   const [agendaData, setAgendaData] = useState(null);
   const [matriculasPlano, setMatriculasPlano] = useState([]);
+  const [diasEstudio, setDiasEstudio] = useState([]); // Dias de funcionamento do estudio
 
   // Estados de UI
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [viewMode, setViewMode] = useState('semanal'); // mensal, semanal, diario, lista
+  const [filtroSemana, setFiltroSemana] = useState('estudio'); // 'estudio' ou 'instrutora'
   const [showInstrutoraModal, setShowInstrutoraModal] = useState(false);
   const [showAlunoModal, setShowAlunoModal] = useState(false);
   const [selectedAluno, setSelectedAluno] = useState(null);
+  const [statusAula, setStatusAula] = useState('aguardando'); // Status atual da aula
+  const [salvandoStatus, setSalvandoStatus] = useState(false);
 
   // Estados de navegacao temporal
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -136,6 +207,21 @@ export default function AgendaInstrutoras({ navigation }) {
         setMatriculasPlano(matriculasData);
       }
 
+      // Carregar dias de funcionamento do estudio
+      const diasRes = await fetch(`${API_URL}/dias/`, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (diasRes.ok) {
+        const diasData = await diasRes.json();
+        // Filtrar apenas os dias ativos
+        const diasAtivos = diasData.filter(d => d.ativo).map(d => d.dia_semana);
+        setDiasEstudio(diasAtivos);
+      }
+
     } catch (error) {
       console.error('Erro ao carregar dados:', error);
       Alert.alert('Erro', 'Falha ao carregar dados');
@@ -177,6 +263,99 @@ export default function AgendaInstrutoras({ navigation }) {
   const getPlanoAluno = (alunoId) => {
     const matricula = matriculasPlano.find(m => m.aluno === alunoId);
     return matricula ? matricula.plano_nome : 'Plano nao informado';
+  };
+
+  const getMatriculaPlanoAluno = (alunoId) => {
+    return matriculasPlano.find(m => m.aluno === alunoId);
+  };
+
+  // Funcao para atualizar status da aula
+  const atualizarStatusAula = async (status) => {
+    if (!selectedAluno || !selectedAluno.horario) {
+      Alert.alert('Erro', 'Dados do aluno ou horario nao encontrados');
+      return;
+    }
+
+    setSalvandoStatus(true);
+
+    try {
+      const token = await AsyncStorage.getItem('@accessToken');
+      const matriculaPlano = getMatriculaPlanoAluno(selectedAluno.id);
+
+      if (!matriculaPlano) {
+        Alert.alert('Erro', 'Matricula do plano nao encontrada');
+        setSalvandoStatus(false);
+        return;
+      }
+
+      // Formatar data atual
+      const hoje = new Date();
+      const dataAula = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
+
+      const response = await fetch(`${API_URL}/aulas_ministradas/registrar_aula/`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          matricula_plano: matriculaPlano.id,
+          atribuicao: selectedAluno.horario.atribuicao_id,
+          data_aula: dataAula,
+          horario_inicio: selectedAluno.horario.inicio,
+          horario_fim: selectedAluno.horario.fim,
+          status: status,
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setStatusAula(status);
+
+        // Mostrar mensagem de sucesso
+        const mensagens = {
+          aguardando: 'Status alterado para Aguardando',
+          finalizada: 'Aula finalizada com sucesso! Valor registrado.',
+          nao_compareceu: 'Aluno marcado como nao compareceu. Aula contabilizada.',
+          ausencia_justificada: 'Ausencia justificada registrada. Reposicao permitida.',
+          ausencia_profissional: 'Ausencia do profissional registrada. Reposicao permitida.',
+        };
+
+        Alert.alert('Sucesso', mensagens[status] || 'Status atualizado');
+      } else {
+        const errorData = await response.json();
+        Alert.alert('Erro', errorData.error || 'Erro ao atualizar status');
+      }
+    } catch (error) {
+      console.error('Erro ao atualizar status:', error);
+      Alert.alert('Erro', 'Falha ao atualizar status da aula');
+    } finally {
+      setSalvandoStatus(false);
+    }
+  };
+
+  // Funcao para obter cor do status
+  const getStatusColor = (status) => {
+    const cores = {
+      aguardando: theme.warning,
+      finalizada: theme.success,
+      nao_compareceu: theme.danger,
+      ausencia_justificada: theme.info,
+      ausencia_profissional: theme.purple,
+    };
+    return cores[status] || theme.textSecondary;
+  };
+
+  // Funcao para obter sigla do status
+  const getSiglaStatus = (status) => {
+    const siglas = {
+      aguardando: 'A',
+      finalizada: 'F',
+      nao_compareceu: 'N',
+      ausencia_justificada: 'AJ',
+      ausencia_profissional: 'AP',
+    };
+    return siglas[status] || 'A';
   };
 
   const getDaysInMonth = (date) => {
@@ -233,6 +412,44 @@ export default function AgendaInstrutoras({ navigation }) {
       days.push(d);
     }
     return days;
+  };
+
+  // Retorna os dias da semana baseado no filtro selecionado
+  const getWeekDaysFiltered = (date) => {
+    const allDays = getWeekDays(date);
+
+    // Filtro "estudio" - mostra os dias de funcionamento do estudio
+    if (filtroSemana === 'estudio') {
+      // Se nao tem dados de dias do estudio, retorna todos os dias
+      if (!diasEstudio || diasEstudio.length === 0) return allDays;
+
+      return allDays.filter(d => {
+        const jsDay = d.getDay(); // JS: 0=Domingo, 1=Segunda, ..., 6=Sabado
+        // Converter para formato backend: 0=Segunda, ..., 6=Domingo
+        const backendDay = jsDay === 0 ? 6 : jsDay - 1;
+        return diasEstudio.includes(backendDay);
+      });
+    }
+
+    // Filtro "instrutora" - mostra apenas os dias que a instrutora trabalha
+    if (filtroSemana === 'instrutora') {
+      // Se nao tem dados de agenda, retorna todos os dias
+      if (!agendaData?.agenda) return allDays;
+
+      // Pega os dias que a instrutora tem horarios atribuidos
+      const diasInstrutora = agendaData.agenda
+        .filter(d => d.horarios && d.horarios.length > 0)
+        .map(d => d.dia_semana);
+
+      return allDays.filter(d => {
+        const jsDay = d.getDay();
+        const backendDay = jsDay === 0 ? 6 : jsDay - 1;
+        return diasInstrutora.includes(backendDay);
+      });
+    }
+
+    // Fallback - retorna todos os dias
+    return allDays;
   };
 
   const getHorariosForDay = (date) => {
@@ -338,6 +555,7 @@ export default function AgendaInstrutoras({ navigation }) {
         style={[styles.alunoCard, { backgroundColor: theme.card }]}
         onPress={() => {
           setSelectedAluno({ ...aluno, horario, planoNome });
+          setStatusAula('aguardando'); // Resetar status ao abrir modal
           setShowAlunoModal(true);
         }}
         activeOpacity={0.7}
@@ -423,6 +641,7 @@ export default function AgendaInstrutoras({ navigation }) {
             const totalAlunos = getTotalAlunosOnDay(dayInfo.date);
             const isSelected = dayInfo.date.toDateString() === selectedDay.toDateString();
             const isTodayDate = isToday(dayInfo.date);
+            const feriado = isFeriado(dayInfo.date);
 
             return (
               <TouchableOpacity
@@ -432,6 +651,7 @@ export default function AgendaInstrutoras({ navigation }) {
                   !dayInfo.isCurrentMonth && styles.monthDayCellOther,
                   isSelected && { backgroundColor: theme.primary + '20', borderColor: theme.primary },
                   isTodayDate && { borderColor: theme.info, borderWidth: 2 },
+                  feriado && dayInfo.isCurrentMonth && { backgroundColor: theme.danger + '15' },
                 ]}
                 onPress={() => {
                   setSelectedDay(dayInfo.date);
@@ -445,16 +665,21 @@ export default function AgendaInstrutoras({ navigation }) {
                     styles.monthDayText,
                     { color: dayInfo.isCurrentMonth ? theme.text : theme.textSecondary },
                     isTodayDate && { color: theme.info, fontWeight: 'bold' },
+                    feriado && dayInfo.isCurrentMonth && { color: theme.danger, fontWeight: 'bold' },
                   ]}
                 >
                   {dayInfo.day}
                 </Text>
 
-                {hasAulas && (
+                {feriado && dayInfo.isCurrentMonth ? (
+                  <View style={[styles.dayIndicator, { backgroundColor: theme.danger }]}>
+                    <Text style={styles.dayIndicatorText}>{hasAulas ? totalAlunos : '!'}</Text>
+                  </View>
+                ) : hasAulas ? (
                   <View style={[styles.dayIndicator, { backgroundColor: theme.success }]}>
                     <Text style={styles.dayIndicatorText}>{totalAlunos}</Text>
                   </View>
-                )}
+                ) : null}
               </TouchableOpacity>
             );
           })}
@@ -466,6 +691,12 @@ export default function AgendaInstrutoras({ navigation }) {
             <View style={[styles.legendDot, { backgroundColor: theme.success }]} />
             <Text style={[styles.legendText, { color: theme.textSecondary }]}>
               Dias com aulas
+            </Text>
+          </View>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: theme.danger }]} />
+            <Text style={[styles.legendText, { color: theme.textSecondary }]}>
+              Feriado
             </Text>
           </View>
           <View style={styles.legendItem}>
@@ -481,7 +712,7 @@ export default function AgendaInstrutoras({ navigation }) {
 
   // Visualizacao Semanal
   const renderWeeklyView = () => {
-    const weekDays = getWeekDays(currentDate);
+    const weekDays = getWeekDaysFiltered(currentDate);
 
     return (
       <View style={styles.weeklyContainer}>
@@ -506,26 +737,65 @@ export default function AgendaInstrutoras({ navigation }) {
           </TouchableOpacity>
         </View>
 
+        {/* Filtro de dias */}
+        <View style={[styles.filtroContainer, { backgroundColor: theme.card }]}>
+          <TouchableOpacity
+            style={[
+              styles.filtroButton,
+              filtroSemana === 'estudio' && { backgroundColor: theme.primary },
+            ]}
+            onPress={() => setFiltroSemana('estudio')}
+          >
+            <Text style={[
+              styles.filtroButtonText,
+              { color: filtroSemana === 'estudio' ? '#fff' : theme.textSecondary },
+            ]}>
+              Dias do Estudio
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.filtroButton,
+              filtroSemana === 'instrutora' && { backgroundColor: theme.primary },
+            ]}
+            onPress={() => setFiltroSemana('instrutora')}
+          >
+            <Text style={[
+              styles.filtroButtonText,
+              { color: filtroSemana === 'instrutora' ? '#fff' : theme.textSecondary },
+            ]}>
+              Dias da Instrutora
+            </Text>
+          </TouchableOpacity>
+        </View>
+
         {/* Cabecalho dos dias */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View style={styles.weekDaysHeader}>
-            {weekDays.map((date, index) => {
+            {weekDays.map((date) => {
               const isTodayDate = isToday(date);
               const hasAulas = hasAulasOnDay(date);
               const isSelected = date.toDateString() === selectedDay.toDateString();
+              const feriado = isFeriado(date);
+              const dateKey = `header-${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${filtroSemana}`;
 
               return (
                 <TouchableOpacity
-                  key={index}
+                  key={dateKey}
                   style={[
                     styles.weekDayHeaderCell,
                     { backgroundColor: theme.card },
                     isSelected && { backgroundColor: theme.primary + '30', borderColor: theme.primary },
                     isTodayDate && { borderColor: theme.info, borderWidth: 2 },
+                    feriado && { borderColor: theme.danger, borderWidth: 2 },
                   ]}
                   onPress={() => setSelectedDay(date)}
                 >
-                  <Text style={[styles.weekDayName, { color: theme.textSecondary }]}>
+                  <Text style={[
+                    styles.weekDayName,
+                    { color: theme.textSecondary },
+                    feriado && { color: theme.danger, fontWeight: 'bold' },
+                  ]}>
                     {DIAS_SEMANA[date.getDay()]}
                   </Text>
                   <Text
@@ -533,13 +803,16 @@ export default function AgendaInstrutoras({ navigation }) {
                       styles.weekDayNumber,
                       { color: theme.text },
                       isTodayDate && { color: theme.info },
+                      feriado && { color: theme.danger },
                     ]}
                   >
                     {date.getDate()}
                   </Text>
-                  {hasAulas && (
+                  {feriado ? (
+                    <View style={[styles.weekDayDot, { backgroundColor: theme.danger }]} />
+                  ) : hasAulas ? (
                     <View style={[styles.weekDayDot, { backgroundColor: theme.success }]} />
-                  )}
+                  ) : null}
                 </TouchableOpacity>
               );
             })}
@@ -547,21 +820,56 @@ export default function AgendaInstrutoras({ navigation }) {
         </ScrollView>
 
         {/* Conteudo da semana */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.weekContentContainer}
+          nestedScrollEnabled={true}
+        >
           <View style={styles.weekContent}>
-            {weekDays.map((date, dayIndex) => {
+            {weekDays.map((date) => {
               const horarios = getHorariosForDay(date);
+              const feriado = isFeriado(date);
+              const dateKey = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${filtroSemana}`;
 
               return (
-                <View key={dayIndex} style={styles.weekDayColumn}>
+                <View key={dateKey} style={styles.weekDayColumn}>
+                  {/* Cabecalho com dia da semana + data */}
+                  <View style={[
+                    styles.weekColumnHeader,
+                    { backgroundColor: feriado ? theme.danger + '20' : theme.primary + '10' }
+                  ]}>
+                    <Text style={[
+                      styles.weekColumnHeaderText,
+                      { color: feriado ? theme.danger : theme.text }
+                    ]}>
+                      {DIAS_SEMANA[date.getDay()]} {date.getDate()}
+                    </Text>
+                    {feriado && (
+                      <Text style={[styles.weekColumnFeriadoText, { color: theme.danger }]}>
+                        {feriado.nome}
+                      </Text>
+                    )}
+                  </View>
+
                   {horarios.length > 0 ? (
                     horarios.map((horario, horarioIndex) => (
                       <View
                         key={horarioIndex}
-                        style={[styles.weekHorarioCard, { backgroundColor: theme.card }]}
+                        style={[
+                          styles.weekHorarioCard,
+                          { backgroundColor: theme.card },
+                          feriado && { borderLeftWidth: 3, borderLeftColor: theme.danger },
+                        ]}
                       >
-                        <View style={[styles.weekHorarioHeader, { backgroundColor: theme.primary + '20' }]}>
-                          <Text style={[styles.weekHorarioTime, { color: theme.primary }]}>
+                        <View style={[
+                          styles.weekHorarioHeader,
+                          { backgroundColor: feriado ? theme.danger + '20' : theme.primary + '20' }
+                        ]}>
+                          <Text style={[
+                            styles.weekHorarioTime,
+                            { color: feriado ? theme.danger : theme.primary }
+                          ]}>
                             {formatTime(horario.inicio, horario.fim)}
                           </Text>
                           <Text style={[styles.weekHorarioCount, { color: theme.textSecondary }]}>
@@ -575,6 +883,7 @@ export default function AgendaInstrutoras({ navigation }) {
                             style={styles.weekAlunoItem}
                             onPress={() => {
                               setSelectedAluno({ ...aluno, horario, planoNome: getPlanoAluno(aluno.id) });
+                              setStatusAula('aguardando'); // Resetar status ao abrir modal
                               setShowAlunoModal(true);
                             }}
                           >
@@ -603,9 +912,16 @@ export default function AgendaInstrutoras({ navigation }) {
                       </View>
                     ))
                   ) : (
-                    <View style={[styles.weekEmptyCard, { backgroundColor: theme.card }]}>
-                      <Text style={[styles.weekEmptyText, { color: theme.textSecondary }]}>
-                        Sem aulas
+                    <View style={[
+                      styles.weekEmptyCard,
+                      { backgroundColor: theme.card },
+                      feriado && { borderLeftWidth: 3, borderLeftColor: theme.danger },
+                    ]}>
+                      <Text style={[
+                        styles.weekEmptyText,
+                        { color: feriado ? theme.danger : theme.textSecondary }
+                      ]}>
+                        {feriado ? 'Feriado' : 'Sem aulas'}
                       </Text>
                     </View>
                   )}
@@ -622,6 +938,7 @@ export default function AgendaInstrutoras({ navigation }) {
   const renderDailyView = () => {
     const horarios = getHorariosForDay(selectedDay);
     const dayName = DIAS_SEMANA_COMPLETO[selectedDay.getDay()];
+    const feriado = isFeriado(selectedDay);
 
     return (
       <View style={styles.dailyContainer}>
@@ -635,12 +952,23 @@ export default function AgendaInstrutoras({ navigation }) {
           </TouchableOpacity>
 
           <View style={styles.dayTitleContainer}>
-            <Text style={[styles.navigationTitle, { color: theme.text }]}>
+            <Text style={[
+              styles.navigationTitle,
+              { color: feriado ? theme.danger : theme.text }
+            ]}>
               {dayName}
             </Text>
-            <Text style={[styles.navigationSubtitle, { color: theme.textSecondary }]}>
+            <Text style={[
+              styles.navigationSubtitle,
+              { color: feriado ? theme.danger : theme.textSecondary }
+            ]}>
               {selectedDay.getDate()} de {MESES[selectedDay.getMonth()]}
             </Text>
+            {feriado && (
+              <Text style={[styles.feriadoBadge, { color: theme.danger, backgroundColor: theme.danger + '20' }]}>
+                {feriado.nome}
+              </Text>
+            )}
           </View>
 
           <TouchableOpacity
@@ -917,56 +1245,226 @@ export default function AgendaInstrutoras({ navigation }) {
           </View>
 
           {selectedAluno && (
-            <View style={styles.alunoModalContent}>
-              {/* Avatar grande */}
-              {selectedAluno.foto_perfil_url ? (
-                <Image
-                  source={{ uri: selectedAluno.foto_perfil_url }}
-                  style={styles.alunoModalAvatar}
-                />
-              ) : (
-                <View style={[styles.alunoModalAvatarPlaceholder, { backgroundColor: theme.primary }]}>
-                  <Text style={styles.alunoModalIniciais}>
-                    {selectedAluno.first_name?.[0] || selectedAluno.email[0]}
-                    {selectedAluno.last_name?.[0] || ''}
-                  </Text>
-                </View>
-              )}
-
-              {/* Nome */}
-              <Text style={[styles.alunoModalNome, { color: theme.text }]}>
-                {selectedAluno.first_name} {selectedAluno.last_name}
-              </Text>
-
-              {/* Email */}
-              <Text style={[styles.alunoModalEmail, { color: theme.textSecondary }]}>
-                {selectedAluno.email}
-              </Text>
-
-              {/* Info cards */}
-              <View style={styles.alunoModalInfoCards}>
-                {/* Plano */}
-                <View style={[styles.alunoInfoCard, { backgroundColor: theme.purple + '15' }]}>
-                  <Text style={[styles.alunoInfoCardLabel, { color: theme.purple }]}>
-                    Plano
-                  </Text>
-                  <Text style={[styles.alunoInfoCardValue, { color: theme.text }]}>
-                    {selectedAluno.planoNome}
-                  </Text>
-                </View>
-
-                {/* Horario */}
-                {selectedAluno.horario && (
-                  <View style={[styles.alunoInfoCard, { backgroundColor: theme.info + '15' }]}>
-                    <Text style={[styles.alunoInfoCardLabel, { color: theme.info }]}>
-                      Horario
-                    </Text>
-                    <Text style={[styles.alunoInfoCardValue, { color: theme.text }]}>
-                      {formatTime(selectedAluno.horario.inicio, selectedAluno.horario.fim)}
+            <ScrollView style={styles.alunoModalScroll} showsVerticalScrollIndicator={false}>
+              <View style={styles.alunoModalContent}>
+                {/* Avatar grande */}
+                {selectedAluno.foto_perfil_url ? (
+                  <Image
+                    source={{ uri: selectedAluno.foto_perfil_url }}
+                    style={styles.alunoModalAvatar}
+                  />
+                ) : (
+                  <View style={[styles.alunoModalAvatarPlaceholder, { backgroundColor: theme.primary }]}>
+                    <Text style={styles.alunoModalIniciais}>
+                      {selectedAluno.first_name?.[0] || selectedAluno.email[0]}
+                      {selectedAluno.last_name?.[0] || ''}
                     </Text>
                   </View>
                 )}
+
+                {/* Nome */}
+                <Text style={[styles.alunoModalNome, { color: theme.text }]}>
+                  {selectedAluno.first_name} {selectedAluno.last_name}
+                </Text>
+
+                {/* Email */}
+                <Text style={[styles.alunoModalEmail, { color: theme.textSecondary }]}>
+                  {selectedAluno.email}
+                </Text>
+
+                {/* Info cards */}
+                <View style={styles.alunoModalInfoCards}>
+                  {/* Plano */}
+                  <View style={[styles.alunoInfoCard, { backgroundColor: theme.purple + '15' }]}>
+                    <Text style={[styles.alunoInfoCardLabel, { color: theme.purple }]}>
+                      Plano
+                    </Text>
+                    <Text style={[styles.alunoInfoCardValue, { color: theme.text }]}>
+                      {selectedAluno.planoNome}
+                    </Text>
+                  </View>
+
+                  {/* Horario */}
+                  {selectedAluno.horario && (
+                    <View style={[styles.alunoInfoCard, { backgroundColor: theme.info + '15' }]}>
+                      <Text style={[styles.alunoInfoCardLabel, { color: theme.info }]}>
+                        Horario
+                      </Text>
+                      <Text style={[styles.alunoInfoCardValue, { color: theme.text }]}>
+                        {formatTime(selectedAluno.horario.inicio, selectedAluno.horario.fim)}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Nome da Instrutora */}
+                {selectedInstrutora && (
+                  <View style={[styles.instrutoraInfoCard, { backgroundColor: theme.teal + '15' }]}>
+                    <Text style={[styles.instrutoraInfoLabel, { color: theme.teal }]}>
+                      Instrutora
+                    </Text>
+                    <Text style={[styles.instrutoraInfoValue, { color: theme.text }]}>
+                      {selectedInstrutora.first_name} {selectedInstrutora.last_name || ''}
+                    </Text>
+                  </View>
+                )}
+
+                {/* Status da Aula */}
+                <View style={styles.statusSection}>
+                  <Text style={[styles.statusSectionTitle, { color: theme.text }]}>
+                    Status da Aula
+                  </Text>
+                  <Text style={[styles.statusSectionSubtitle, { color: theme.textSecondary }]}>
+                    Selecione o status para registrar a presenca
+                  </Text>
+
+                  <View style={styles.statusButtonsContainer}>
+                    {/* Aguardando */}
+                    <TouchableOpacity
+                      style={[
+                        styles.statusButton,
+                        { backgroundColor: statusAula === 'aguardando' ? theme.warning : theme.warning + '20' },
+                      ]}
+                      onPress={() => atualizarStatusAula('aguardando')}
+                      disabled={salvandoStatus}
+                    >
+                      <Text style={[
+                        styles.statusButtonSigla,
+                        { color: statusAula === 'aguardando' ? '#fff' : theme.warning },
+                      ]}>
+                        A
+                      </Text>
+                      <Text style={[
+                        styles.statusButtonLabel,
+                        { color: statusAula === 'aguardando' ? '#fff' : theme.warning },
+                      ]}>
+                        Aguardando
+                      </Text>
+                    </TouchableOpacity>
+
+                    {/* Finalizada */}
+                    <TouchableOpacity
+                      style={[
+                        styles.statusButton,
+                        { backgroundColor: statusAula === 'finalizada' ? theme.success : theme.success + '20' },
+                      ]}
+                      onPress={() => atualizarStatusAula('finalizada')}
+                      disabled={salvandoStatus}
+                    >
+                      <Text style={[
+                        styles.statusButtonSigla,
+                        { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                      ]}>
+                        F
+                      </Text>
+                      <Text style={[
+                        styles.statusButtonLabel,
+                        { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                      ]}>
+                        Finalizada
+                      </Text>
+                    </TouchableOpacity>
+
+                    {/* Nao Compareceu */}
+                    <TouchableOpacity
+                      style={[
+                        styles.statusButton,
+                        { backgroundColor: statusAula === 'nao_compareceu' ? theme.danger : theme.danger + '20' },
+                      ]}
+                      onPress={() => atualizarStatusAula('nao_compareceu')}
+                      disabled={salvandoStatus}
+                    >
+                      <Text style={[
+                        styles.statusButtonSigla,
+                        { color: statusAula === 'nao_compareceu' ? '#fff' : theme.danger },
+                      ]}>
+                        N
+                      </Text>
+                      <Text style={[
+                        styles.statusButtonLabel,
+                        { color: statusAula === 'nao_compareceu' ? '#fff' : theme.danger },
+                      ]}>
+                        Faltou
+                      </Text>
+                    </TouchableOpacity>
+
+                    {/* Ausencia Justificada */}
+                    <TouchableOpacity
+                      style={[
+                        styles.statusButton,
+                        { backgroundColor: statusAula === 'ausencia_justificada' ? theme.info : theme.info + '20' },
+                      ]}
+                      onPress={() => atualizarStatusAula('ausencia_justificada')}
+                      disabled={salvandoStatus}
+                    >
+                      <Text style={[
+                        styles.statusButtonSigla,
+                        { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
+                      ]}>
+                        AJ
+                      </Text>
+                      <Text style={[
+                        styles.statusButtonLabel,
+                        { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
+                      ]}>
+                        Justificada
+                      </Text>
+                    </TouchableOpacity>
+
+                    {/* Ausencia do Profissional */}
+                    <TouchableOpacity
+                      style={[
+                        styles.statusButton,
+                        { backgroundColor: statusAula === 'ausencia_profissional' ? theme.purple : theme.purple + '20' },
+                      ]}
+                      onPress={() => atualizarStatusAula('ausencia_profissional')}
+                      disabled={salvandoStatus}
+                    >
+                      <Text style={[
+                        styles.statusButtonSigla,
+                        { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
+                      ]}>
+                        AP
+                      </Text>
+                      <Text style={[
+                        styles.statusButtonLabel,
+                        { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
+                      ]}>
+                        Aus. Prof.
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Legenda */}
+                  <View style={[styles.statusLegenda, { backgroundColor: theme.background }]}>
+                    <Text style={[styles.statusLegendaTitle, { color: theme.text }]}>Legenda:</Text>
+                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                      A = Aguardando chegar (padrao)
+                    </Text>
+                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                      F = Finalizada (aula dada, valor registrado)
+                    </Text>
+                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                      N = Nao compareceu (aula contabilizada)
+                    </Text>
+                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                      AJ = Ausencia justificada (permite reposicao)
+                    </Text>
+                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                      AP = Ausencia do profissional (permite reposicao)
+                    </Text>
+                  </View>
+                </View>
               </View>
+            </ScrollView>
+          )}
+
+          {salvandoStatus && (
+            <View style={styles.salvandoOverlay}>
+              <ActivityIndicator size="large" color={theme.primary} />
+              <Text style={[styles.salvandoText, { color: theme.text }]}>
+                Salvando...
+              </Text>
             </View>
           )}
 
@@ -1009,7 +1507,7 @@ export default function AgendaInstrutoras({ navigation }) {
           style={styles.backButton}
           onPress={() => navigation.goBack()}
         >
-          <Text style={{ fontSize: 28, color: theme.text }}>{'<'}</Text>
+          <Text style={{ fontSize: 28, color: theme.text }}>‹</Text>
         </TouchableOpacity>
 
         <Text style={[styles.headerTitle, { color: theme.text }]}>
@@ -1020,9 +1518,7 @@ export default function AgendaInstrutoras({ navigation }) {
           style={styles.themeButton}
           onPress={toggleTheme}
         >
-          <Text style={{ fontSize: 20 }}>
-            {isDarkMode ? 'sol' : 'lua'}
-          </Text>
+          <Text style={{ fontSize: 20 }}>{isDarkMode ? '☀️' : '🌙'}</Text>
         </TouchableOpacity>
       </View>
 
@@ -1300,6 +1796,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
 
+  feriadoBadge: {
+    marginTop: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+
   // Visualizacao Mensal
   monthlyContainer: {
     padding: 16,
@@ -1386,7 +1891,28 @@ const styles = StyleSheet.create({
 
   // Visualizacao Semanal
   weeklyContainer: {
+    // Removido flex: 1 para permitir que o conteudo cresca
+  },
+
+  filtroContainer: {
+    flexDirection: 'row',
+    marginHorizontal: 16,
+    marginBottom: 12,
+    borderRadius: 10,
+    padding: 4,
+  },
+
+  filtroButton: {
     flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+
+  filtroButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 
   weekDaysHeader: {
@@ -1422,16 +1948,39 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 
+  weekContentContainer: {
+    paddingBottom: 120, // Espaco para nao ficar em cima dos botoes Android
+  },
+
   weekContent: {
     flexDirection: 'row',
     paddingHorizontal: 8,
     paddingTop: 16,
     gap: 8,
+    alignItems: 'flex-start', // Alinha as colunas no topo
   },
 
   weekDayColumn: {
     width: 160,
-    minHeight: 200,
+    // Removido minHeight para deixar crescer naturalmente
+  },
+
+  weekColumnHeader: {
+    padding: 8,
+    borderRadius: 8,
+    marginBottom: 8,
+    alignItems: 'center',
+  },
+
+  weekColumnHeaderText: {
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
+
+  weekColumnFeriadoText: {
+    fontSize: 10,
+    marginTop: 2,
+    textAlign: 'center',
   },
 
   weekHorarioCard: {
@@ -1916,5 +2465,111 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: 'bold',
     textAlign: 'center',
+  },
+
+  // Modal Aluno Scroll
+  alunoModalScroll: {
+    maxHeight: 450,
+  },
+
+  // Card info da Instrutora
+  instrutoraInfoCard: {
+    width: '100%',
+    padding: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+
+  instrutoraInfoLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+
+  instrutoraInfoValue: {
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+
+  // Status Section
+  statusSection: {
+    width: '100%',
+    marginTop: 20,
+  },
+
+  statusSectionTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+
+  statusSectionSubtitle: {
+    fontSize: 12,
+    textAlign: 'center',
+    marginBottom: 16,
+  },
+
+  statusButtonsContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+
+  statusButton: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+    minWidth: 90,
+  },
+
+  statusButtonSigla: {
+    fontSize: 20,
+    fontWeight: 'bold',
+  },
+
+  statusButtonLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+
+  statusLegenda: {
+    marginTop: 16,
+    padding: 12,
+    borderRadius: 12,
+  },
+
+  statusLegendaTitle: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    marginBottom: 8,
+  },
+
+  statusLegendaItem: {
+    fontSize: 10,
+    marginBottom: 4,
+  },
+
+  // Salvando Overlay
+  salvandoOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 24,
+  },
+
+  salvandoText: {
+    marginTop: 12,
+    fontSize: 16,
+    fontWeight: '600',
   },
 });

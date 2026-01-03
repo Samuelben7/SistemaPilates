@@ -715,7 +715,7 @@ class ContratoInstrutoraSerializer(serializers.ModelSerializer):
             'criado_em',
             'atualizado_em',
         ]
-        read_only_fields = ['criado_em', 'atualizado_em']
+        read_only_fields = ['estudio', 'criado_em', 'atualizado_em']
     
     def get_instrutora_nome(self, obj):
         return f"{obj.instrutora.first_name} {obj.instrutora.last_name}".strip() or obj.instrutora.email
@@ -936,12 +936,16 @@ class MatriculaPlanoListagemSerializer(serializers.ModelSerializer):
 class AulaMinistradaSerializer(serializers.ModelSerializer):
     aluno_nome = serializers.SerializerMethodField()
     aluno_email = serializers.ReadOnlyField(source='matricula_plano.aluno.email')
-    
+
     instrutora_nome = serializers.SerializerMethodField()
     instrutora_email = serializers.ReadOnlyField(source='instrutora.email')
-    
+
     plano_nome = serializers.ReadOnlyField(source='matricula_plano.plano.nome')
-    
+
+    # Novos campos de status
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    sigla_status = serializers.SerializerMethodField()
+
     class Meta:
         model = AulaMinistrada
         fields = [
@@ -957,33 +961,48 @@ class AulaMinistradaSerializer(serializers.ModelSerializer):
             'data_aula',
             'horario_inicio',
             'horario_fim',
+            'status',
+            'status_display',
+            'sigla_status',
             'presente',
+            'aula_dada',
+            'permite_reposicao',
             'valor_aula',
+            'valor_base_aula_plano',
             'valor_instrutora',
             'percentual_aplicado',
             'observacoes',
             'criado_em',
         ]
         read_only_fields = [
+            'presente',
+            'aula_dada',
+            'permite_reposicao',
             'valor_aula',
+            'valor_base_aula_plano',
             'valor_instrutora',
             'percentual_aplicado',
             'criado_em'
         ]
-    
+
     def get_aluno_nome(self, obj):
         aluno = obj.matricula_plano.aluno
         return f"{aluno.first_name} {aluno.last_name}".strip() or aluno.email
-    
+
     def get_instrutora_nome(self, obj):
         return f"{obj.instrutora.first_name} {obj.instrutora.last_name}".strip() or obj.instrutora.email
+
+    def get_sigla_status(self, obj):
+        return obj.get_sigla_status()
 
 
 class AulaMinistradaListagemSerializer(serializers.ModelSerializer):
     """Versão simplificada para listagem"""
     aluno_nome = serializers.SerializerMethodField()
     instrutora_nome = serializers.SerializerMethodField()
-    
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    sigla_status = serializers.SerializerMethodField()
+
     class Meta:
         model = AulaMinistrada
         fields = [
@@ -993,16 +1012,24 @@ class AulaMinistradaListagemSerializer(serializers.ModelSerializer):
             'data_aula',
             'horario_inicio',
             'horario_fim',
+            'status',
+            'status_display',
+            'sigla_status',
             'presente',
+            'aula_dada',
+            'permite_reposicao',
             'valor_instrutora',
         ]
-    
+
     def get_aluno_nome(self, obj):
         aluno = obj.matricula_plano.aluno
         return f"{aluno.first_name} {aluno.last_name}".strip() or aluno.email
-    
+
     def get_instrutora_nome(self, obj):
         return f"{obj.instrutora.first_name} {obj.instrutora.last_name}".strip() or obj.instrutora.email
+
+    def get_sigla_status(self, obj):
+        return obj.get_sigla_status()
 
 
 # ==========================================

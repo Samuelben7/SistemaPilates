@@ -43,7 +43,7 @@ export default function HomeScreen({ navigation }) {
     { id: 5, nome: 'Novo Cliente', icon: '➕', cor: '#00C7BE', screen: 'AdicionarAlunoScreen' },
     { id: 6, nome: 'Meu Estúdio', icon: '🏢', cor: '#32ADE6', screen: 'ScheduleManagementScreen' },
     { id: 7, nome: 'Planos', icon: '💳', cor: '#FFD60A', screen: 'ListarPlanosScreen' },
-    { id: 8, nome: 'Financeiro', icon: '💰', cor: '#34C759', screen: 'Financeiro' },
+    { id: 8, nome: 'Financeiro', icon: '💰', cor: '#34C759', screen: 'FinanceiroScreen' },
     { id: 9, nome: 'Adicionar Instrutora', icon: '👩‍🏫', cor: '#AF52DE', screen: 'AdicionarInstrutoraScreen' },
   ];
 

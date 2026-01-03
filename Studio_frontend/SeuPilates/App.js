@@ -20,6 +20,7 @@ import CriarPlanoScreen from './screens/CriarPlanoScreen';
 import AgendaInstrutoras from './screens/AgendaInstrutoras';
 import MatricularAlunoScreen from './screens/MatricularAlunoScreen';
 import MatriculasScreen from './screens/MatriculasScreen';
+import FinanceiroScreen from './screens/FinanceiroScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -50,6 +51,7 @@ export default function App() {
         <Stack.Screen name="AgendaInstrutoras" component={AgendaInstrutoras} />
         <Stack.Screen name="MatricularAlunoScreen" component={MatricularAlunoScreen} />
         <Stack.Screen name="MatriculasScreen" component={MatriculasScreen} />
+        <Stack.Screen name="FinanceiroScreen" component={FinanceiroScreen} />
         </Stack.Navigator>
       </NavigationContainer>
     </ThemeProvider>

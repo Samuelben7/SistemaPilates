@@ -5,13 +5,16 @@ from .views import (
     EstudioViewSet, InstrutoraViewSet, AlunoViewSet,
     DiaDisponivelViewSet, HorarioDisponivelViewSet,
     AtribuicaoInstrutoraViewSet, MatriculaViewSet,
-    RegisterView, LogoutView, ActivateView, LoginView ,PlanoViewSet,
+    RegisterView, LogoutView, ActivateView, LoginView, PlanoViewSet,
     ContratoInstrutoraViewSet,
     MatriculaPlanoViewSet,
     AulaMinistradaViewSet,
-    PagamentoInstrutoraViewSet
+    PagamentoInstrutoraViewSet,
+    DashboardFinanceiroView,
+    ResumoInstrutora,
+    RelatorioMensalInstrutora
 )
-from rest_framework_simplejwt.views import TokenRefreshView  # ← Removi TokenObtainPairView
+from rest_framework_simplejwt.views import TokenRefreshView
 
 router = DefaultRouter()
 router.register("estudios", EstudioViewSet, basename="estudios")
@@ -33,10 +36,19 @@ router.register(r'pagamentos_instrutoras', PagamentoInstrutoraViewSet, basename=
 
 urlpatterns = [
     path("", include(router.urls)),
-    
+
     path("register/", RegisterView.as_view(), name="register"),
-    path("login/", LoginView.as_view(), name="login"),  # ✅ AGORA SIM!
+    path("login/", LoginView.as_view(), name="login"),
     path("refresh/", TokenRefreshView.as_view(), name="refresh"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("confirm-email/<uid>/<token>/", ActivateView.as_view(), name="confirm-email"),
+
+    # Dashboard Financeiro
+    path("financeiro/dashboard/", DashboardFinanceiroView.as_view(), name="financeiro-dashboard"),
+    path("financeiro/instrutora/<int:instrutora_id>/", ResumoInstrutora.as_view(), name="financeiro-instrutora"),
+    path("financeiro/meu-resumo/", ResumoInstrutora.as_view(), name="financeiro-meu-resumo"),
+
+    # Relatório Mensal por Instrutora
+    path("financeiro/relatorio-mensal/<int:instrutora_id>/", RelatorioMensalInstrutora.as_view(), name="relatorio-mensal-instrutora"),
+    path("financeiro/meu-relatorio/", RelatorioMensalInstrutora.as_view(), name="meu-relatorio-mensal"),
 ]

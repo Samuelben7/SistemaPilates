@@ -588,19 +588,29 @@ class AulaMinistrada(models.Model):
     Registro de cada aula que foi ministrada
     Quando a instrutora marca a aula como "dada"
     """
+
+    # Status da aula
+    STATUS_AULA_CHOICES = (
+        ('aguardando', 'Aguardando Chegar'),  # A - Padrão
+        ('finalizada', 'Finalizada'),          # F - Aula dada, conta para pagamento
+        ('nao_compareceu', 'Não Compareceu'),  # N - Aula dada, conta para pagamento
+        ('ausencia_justificada', 'Ausência Justificada'),  # AJ - Permite reposição
+        ('ausencia_profissional', 'Ausência do Profissional'),  # AP - Permite reposição
+    )
+
     matricula_plano = models.ForeignKey(
         MatriculaPlano,
         on_delete=models.CASCADE,
         related_name='aulas_ministradas'
     )
-    
+
     instrutora = models.ForeignKey(
         'Usuario',
         on_delete=models.PROTECT,
         related_name='aulas_ministradas',
         limit_choices_to={'tipo': 'instrutora'}
     )
-    
+
     atribuicao = models.ForeignKey(
         'AtribuicaoInstrutora',
         on_delete=models.SET_NULL,
@@ -609,63 +619,123 @@ class AulaMinistrada(models.Model):
         related_name='aulas_ministradas',
         help_text='Horário em que a aula foi ministrada'
     )
-    
+
     data_aula = models.DateField('Data da Aula')
     horario_inicio = models.TimeField('Horário de Início')
     horario_fim = models.TimeField('Horário de Fim')
-    
-    # PRESENÇA
-    presente = models.BooleanField('Aluno Presente', default=True)
-    
+
+    # STATUS DA AULA (substitui o campo presente)
+    status = models.CharField(
+        'Status da Aula',
+        max_length=25,
+        choices=STATUS_AULA_CHOICES,
+        default='aguardando'
+    )
+
+    # Campo mantido para compatibilidade (será calculado automaticamente)
+    presente = models.BooleanField('Aluno Presente', default=False)
+
+    # Indica se a aula permite reposição
+    permite_reposicao = models.BooleanField(
+        'Permite Reposição',
+        default=False,
+        help_text='Indica se o aluno pode fazer reposição desta aula'
+    )
+
+    # Indica se a aula foi contabilizada como dada (para pagamento)
+    aula_dada = models.BooleanField(
+        'Aula Dada',
+        default=False,
+        help_text='Indica se a aula conta para pagamento da instrutora'
+    )
+
     # VALORES (calculados automaticamente)
     valor_aula = models.DecimalField(
         'Valor da Aula (R$)',
         max_digits=10,
         decimal_places=2,
-        editable=False
+        default=Decimal('0.00')
     )
-    
+
     valor_instrutora = models.DecimalField(
         'Valor para Instrutora (R$)',
         max_digits=10,
         decimal_places=2,
-        editable=False
+        default=Decimal('0.00')
     )
-    
+
     percentual_aplicado = models.DecimalField(
         'Percentual Aplicado (%)',
         max_digits=5,
         decimal_places=2,
-        editable=False
+        default=Decimal('0.00')
     )
-    
+
+    # Valor base por aula do plano no momento do registro
+    valor_base_aula_plano = models.DecimalField(
+        'Valor Base por Aula do Plano (R$)',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Valor do plano dividido por vezes de aulas no mês'
+    )
+
     observacoes = models.TextField('Observações', blank=True, null=True)
-    
+
     criado_em = models.DateTimeField(auto_now_add=True)
     atualizado_em = models.DateTimeField(auto_now=True)
-    
+
     class Meta:
         verbose_name = 'Aula Ministrada'
         verbose_name_plural = 'Aulas Ministradas'
         ordering = ['-data_aula', '-horario_inicio']
         unique_together = ['matricula_plano', 'data_aula', 'horario_inicio']
-    
+
     def save(self, *args, **kwargs):
-        # Calcular valores automaticamente
-        self.calcular_valores()
+        # Atualizar campos baseado no status
+        self.atualizar_campos_por_status()
+
+        # Calcular valores apenas se a aula foi dada
+        if self.aula_dada:
+            self.calcular_valores()
+
         super().save(*args, **kwargs)
-        
+
         # Decrementar aulas restantes para planos rotativos
-        if self.matricula_plano.plano.tipo == 'rotativo' and self.presente:
+        if self.matricula_plano.plano.tipo == 'rotativo' and self.aula_dada:
             if self.matricula_plano.aulas_restantes and self.matricula_plano.aulas_restantes > 0:
                 self.matricula_plano.aulas_restantes -= 1
                 self.matricula_plano.save()
-    
+
+    def atualizar_campos_por_status(self):
+        """Atualiza campos auxiliares baseado no status"""
+        if self.status == 'aguardando':
+            self.presente = False
+            self.aula_dada = False
+            self.permite_reposicao = False
+        elif self.status == 'finalizada':
+            self.presente = True
+            self.aula_dada = True
+            self.permite_reposicao = False
+        elif self.status == 'nao_compareceu':
+            self.presente = False
+            self.aula_dada = True  # Conta como aula dada para pagamento
+            self.permite_reposicao = False
+        elif self.status == 'ausencia_justificada':
+            self.presente = False
+            self.aula_dada = False  # Não conta para pagamento
+            self.permite_reposicao = True  # Permite reposição
+        elif self.status == 'ausencia_profissional':
+            self.presente = False
+            self.aula_dada = False  # Não conta para pagamento
+            self.permite_reposicao = True  # Permite reposição
+
     def calcular_valores(self):
         """Calcula os valores da aula e o que a instrutora vai receber"""
         # Valor por aula do plano
         self.valor_aula = self.matricula_plano.plano.valor_por_aula
-        
+        self.valor_base_aula_plano = self.matricula_plano.plano.valor_por_aula
+
         # Buscar contrato ativo da instrutora
         contrato = ContratoInstrutora.objects.filter(
             instrutora=self.instrutora,
@@ -674,7 +744,7 @@ class AulaMinistrada(models.Model):
         ).filter(
             models.Q(data_fim__isnull=True) | models.Q(data_fim__gte=self.data_aula)
         ).first()
-        
+
         if contrato:
             self.percentual_aplicado = contrato.percentual_pagamento
             self.valor_instrutora = (self.valor_aula * self.percentual_aplicado) / Decimal('100.00')
@@ -682,9 +752,20 @@ class AulaMinistrada(models.Model):
             # Se não encontrar contrato, usar 0%
             self.percentual_aplicado = Decimal('0.00')
             self.valor_instrutora = Decimal('0.00')
-    
+
+    def get_sigla_status(self):
+        """Retorna a sigla do status para exibição"""
+        siglas = {
+            'aguardando': 'A',
+            'finalizada': 'F',
+            'nao_compareceu': 'N',
+            'ausencia_justificada': 'AJ',
+            'ausencia_profissional': 'AP',
+        }
+        return siglas.get(self.status, 'A')
+
     def __str__(self):
-        return f"{self.matricula_plano.aluno.email} - {self.data_aula} - {self.instrutora.email}"
+        return f"{self.matricula_plano.aluno.email} - {self.data_aula} - {self.get_sigla_status()}"
 
 
 # ==========================================

@@ -9,7 +9,11 @@ from .models import (
     PagamentoInstrutora
 )
 from django.utils import timezone
-from django.db.models import Sum, Count, Q
+from django.db.models import Sum, Count, Q, F
+from django.db.models.functions import TruncMonth, TruncDay
+from decimal import Decimal
+import calendar
+from datetime import datetime, timedelta
 from .serializers import *
 from .permissions import IsEstudioOwner
 from django.contrib.auth import authenticate
@@ -908,20 +912,20 @@ class AulaMinistradaViewSet(viewsets.ModelViewSet):
         """
         if request.user.tipo != 'instrutora':
             raise PermissionDenied("Apenas instrutoras podem marcar presença")
-        
+
         matriculas_ids = request.data.get('matriculas', [])
         data_aula = request.data.get('data_aula')
         horario_inicio = request.data.get('horario_inicio')
         horario_fim = request.data.get('horario_fim')
         atribuicao_id = request.data.get('atribuicao')
         presente = request.data.get('presente', True)
-        
+
         aulas_criadas = []
-        
+
         for matricula_id in matriculas_ids:
             try:
                 matricula = MatriculaPlano.objects.get(id=matricula_id)
-                
+
                 aula = AulaMinistrada.objects.create(
                     matricula_plano=matricula,
                     instrutora=request.user,
@@ -929,15 +933,119 @@ class AulaMinistradaViewSet(viewsets.ModelViewSet):
                     data_aula=data_aula,
                     horario_inicio=horario_inicio,
                     horario_fim=horario_fim,
-                    presente=presente
+                    status='finalizada' if presente else 'nao_compareceu'
                 )
                 aulas_criadas.append(aula)
-            
+
             except Exception as e:
                 continue
-        
+
         serializer = AulaMinistradaSerializer(aulas_criadas, many=True, context={'request': request})
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def atualizar_status(self, request, pk=None):
+        """
+        Atualiza o status de uma aula específica
+        POST /api/aulas_ministradas/{id}/atualizar_status/
+        Body: {
+            "status": "finalizada"  # aguardando, finalizada, nao_compareceu, ausencia_justificada, ausencia_profissional
+        }
+        """
+        if request.user.tipo not in ['instrutora', 'estudio']:
+            raise PermissionDenied("Apenas instrutoras ou estúdios podem atualizar status")
+
+        aula = self.get_object()
+        novo_status = request.data.get('status')
+
+        status_validos = ['aguardando', 'finalizada', 'nao_compareceu', 'ausencia_justificada', 'ausencia_profissional']
+        if novo_status not in status_validos:
+            return Response(
+                {'error': f'Status inválido. Use: {", ".join(status_validos)}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Verificar se instrutora só pode atualizar suas próprias aulas
+        if request.user.tipo == 'instrutora' and aula.instrutora != request.user:
+            raise PermissionDenied("Você só pode atualizar status de suas próprias aulas")
+
+        aula.status = novo_status
+        aula.save()
+
+        serializer = AulaMinistradaSerializer(aula, context={'request': request})
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['post'])
+    def registrar_aula(self, request):
+        """
+        Registra uma nova aula com status
+        POST /api/aulas_ministradas/registrar_aula/
+        Body: {
+            "matricula_plano": 1,
+            "atribuicao": 25,
+            "data_aula": "2025-12-30",
+            "horario_inicio": "08:00",
+            "horario_fim": "09:00",
+            "status": "aguardando"
+        }
+        """
+        if request.user.tipo not in ['instrutora', 'estudio']:
+            raise PermissionDenied("Apenas instrutoras ou estúdios podem registrar aulas")
+
+        matricula_id = request.data.get('matricula_plano')
+        atribuicao_id = request.data.get('atribuicao')
+        data_aula = request.data.get('data_aula')
+        horario_inicio = request.data.get('horario_inicio')
+        horario_fim = request.data.get('horario_fim')
+        novo_status = request.data.get('status', 'aguardando')
+
+        try:
+            matricula = MatriculaPlano.objects.get(id=matricula_id)
+
+            # Buscar instrutora (se for estúdio, pega da atribuição)
+            if request.user.tipo == 'estudio':
+                atribuicao = AtribuicaoInstrutora.objects.get(id=atribuicao_id)
+                instrutora = atribuicao.instrutora
+            else:
+                instrutora = request.user
+
+            # Verificar se já existe aula registrada
+            aula_existente = AulaMinistrada.objects.filter(
+                matricula_plano=matricula,
+                data_aula=data_aula,
+                horario_inicio=horario_inicio
+            ).first()
+
+            if aula_existente:
+                # Atualizar status da aula existente
+                aula_existente.status = novo_status
+                aula_existente.save()
+                aula = aula_existente
+            else:
+                # Criar nova aula
+                aula = AulaMinistrada.objects.create(
+                    matricula_plano=matricula,
+                    instrutora=instrutora,
+                    atribuicao_id=atribuicao_id,
+                    data_aula=data_aula,
+                    horario_inicio=horario_inicio,
+                    horario_fim=horario_fim,
+                    status=novo_status
+                )
+
+            serializer = AulaMinistradaSerializer(aula, context={'request': request})
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+        except MatriculaPlano.DoesNotExist:
+            return Response(
+                {'error': 'Matrícula não encontrada'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        except Exception as e:
+            return Response(
+                {'error': str(e)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
 
 # ==========================================
@@ -1049,3 +1157,545 @@ class PagamentoInstrutoraViewSet(viewsets.ModelViewSet):
             context={'request': request}
         )
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+# ==========================================
+# DASHBOARD FINANCEIRO
+# ==========================================
+
+class DashboardFinanceiroView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        """
+        Dashboard financeiro completo
+        GET /api/financeiro/dashboard/
+        Query params: ?mes=12&ano=2025&instrutora_id=1
+        """
+        user = request.user
+        mes = request.query_params.get('mes', timezone.now().month)
+        ano = request.query_params.get('ano', timezone.now().year)
+        instrutora_id = request.query_params.get('instrutora_id')
+
+        try:
+            mes = int(mes)
+            ano = int(ano)
+        except:
+            mes = timezone.now().month
+            ano = timezone.now().year
+
+        # Determinar o escopo baseado no tipo de usuário
+        if user.tipo == 'estudio':
+            estudio = user.estudios_donos.first()
+            if not estudio:
+                return Response({'error': 'Estúdio não encontrado'}, status=404)
+
+            # Base queryset para aulas
+            aulas_qs = AulaMinistrada.objects.filter(
+                matricula_plano__plano__estudio=estudio
+            )
+
+            # Base queryset para matrículas
+            matriculas_qs = MatriculaPlano.objects.filter(
+                plano__estudio=estudio
+            )
+
+            # Filtrar por instrutora se especificado
+            if instrutora_id:
+                aulas_qs = aulas_qs.filter(instrutora_id=instrutora_id)
+
+        elif user.tipo == 'instrutora':
+            aulas_qs = AulaMinistrada.objects.filter(instrutora=user)
+            matriculas_qs = MatriculaPlano.objects.filter(
+                aulas_ministradas__instrutora=user
+            ).distinct()
+            instrutora_id = user.id
+
+        else:
+            return Response({'error': 'Acesso não autorizado'}, status=403)
+
+        # ==========================================
+        # DADOS DO MÊS SELECIONADO
+        # ==========================================
+        aulas_mes = aulas_qs.filter(
+            data_aula__year=ano,
+            data_aula__month=mes,
+            aula_dada=True
+        )
+
+        # Total de aulas dadas no mês
+        total_aulas_mes = aulas_mes.count()
+
+        # Valor total das aulas (entrada do estúdio)
+        valor_total_aulas = aulas_mes.aggregate(
+            total=Sum('valor_aula')
+        )['total'] or Decimal('0.00')
+
+        # Valor a pagar para instrutoras
+        valor_instrutoras = aulas_mes.aggregate(
+            total=Sum('valor_instrutora')
+        )['total'] or Decimal('0.00')
+
+        # Lucro do estúdio (entrada - pagamento instrutoras)
+        lucro_estudio = valor_total_aulas - valor_instrutoras
+
+        # ==========================================
+        # DADOS POR STATUS
+        # ==========================================
+        aulas_por_status = aulas_qs.filter(
+            data_aula__year=ano,
+            data_aula__month=mes
+        ).values('status').annotate(
+            quantidade=Count('id'),
+            valor_total=Sum('valor_aula'),
+            valor_instrutora=Sum('valor_instrutora')
+        )
+
+        # Mapeamento de status do banco para chaves do frontend
+        status_data = {
+            'finalizadas': {'quantidade': 0, 'valor': Decimal('0.00')},
+            'nao_compareceu': {'quantidade': 0, 'valor': Decimal('0.00')},
+            'ausencia_justificada': {'quantidade': 0, 'valor': Decimal('0.00')},
+            'ausencia_profissional': {'quantidade': 0, 'valor': Decimal('0.00')},
+            'aguardando': {'quantidade': 0, 'valor': Decimal('0.00')},
+        }
+
+        # Mapeamento do status do banco para a chave do frontend
+        status_mapping = {
+            'finalizada': 'finalizadas',
+            'nao_compareceu': 'nao_compareceu',
+            'ausencia_justificada': 'ausencia_justificada',
+            'ausencia_profissional': 'ausencia_profissional',
+            'aguardando': 'aguardando',
+        }
+
+        for item in aulas_por_status:
+            status_db = item['status']
+            status_key = status_mapping.get(status_db, status_db)
+            if status_key in status_data:
+                status_data[status_key] = {
+                    'quantidade': item['quantidade'],
+                    'valor': item['valor_total'] or Decimal('0.00')
+                }
+
+        # ==========================================
+        # MATRÍCULAS DO MÊS (ENTRADAS REAIS)
+        # ==========================================
+        matriculas_mes = matriculas_qs.filter(
+            criado_em__year=ano,
+            criado_em__month=mes
+        )
+
+        total_matriculas_mes = matriculas_mes.count()
+        valor_matriculas_mes = matriculas_mes.aggregate(
+            total=Sum('valor_pago')
+        )['total'] or Decimal('0.00')
+
+        # ENTRADAS = Valor das matrículas feitas no mês
+        valor_entradas_mes = valor_matriculas_mes
+
+        # LUCRO = Entradas das matrículas - Pagamento das instrutoras
+        lucro_real = valor_entradas_mes - valor_instrutoras
+
+        # ==========================================
+        # DADOS DO ANO (corrigido para calcular corretamente)
+        # ==========================================
+        aulas_ano = aulas_qs.filter(
+            data_aula__year=ano,
+            aula_dada=True
+        )
+
+        total_aulas_ano = aulas_ano.count()
+
+        # Calcular valor total das aulas dadas no ano
+        valor_total_ano = aulas_ano.aggregate(
+            total=Sum('valor_aula')
+        )['total'] or Decimal('0.00')
+
+        # Calcular valor a pagar para instrutoras no ano
+        valor_instrutoras_ano = aulas_ano.aggregate(
+            total=Sum('valor_instrutora')
+        )['total'] or Decimal('0.00')
+
+        # Calcular valor das matriculas do ano (entradas reais)
+        matriculas_ano = matriculas_qs.filter(
+            criado_em__year=ano
+        )
+        valor_matriculas_ano = matriculas_ano.aggregate(
+            total=Sum('valor_pago')
+        )['total'] or Decimal('0.00')
+
+        # ==========================================
+        # GRÁFICO - ENTRADAS POR MÊS (últimos 6 meses)
+        # ==========================================
+        hoje = timezone.now().date()
+        seis_meses_atras = hoje - timedelta(days=180)
+
+        entradas_por_mes = aulas_qs.filter(
+            data_aula__gte=seis_meses_atras,
+            aula_dada=True
+        ).annotate(
+            mes_ano=TruncMonth('data_aula')
+        ).values('mes_ano').annotate(
+            total_aulas=Count('id'),
+            valor_total=Sum('valor_aula'),
+            valor_instrutora=Sum('valor_instrutora')
+        ).order_by('mes_ano')
+
+        grafico_mensal = []
+        for item in entradas_por_mes:
+            grafico_mensal.append({
+                'mes': item['mes_ano'].strftime('%m/%Y') if item['mes_ano'] else '',
+                'mes_nome': item['mes_ano'].strftime('%b') if item['mes_ano'] else '',
+                'total_aulas': item['total_aulas'],
+                'valor_total': float(item['valor_total'] or 0),
+                'valor_instrutora': float(item['valor_instrutora'] or 0),
+                'lucro': float((item['valor_total'] or 0) - (item['valor_instrutora'] or 0))
+            })
+
+        # ==========================================
+        # DADOS POR DIA DO MÊS (para gráfico de linha)
+        # ==========================================
+        entradas_por_dia = aulas_qs.filter(
+            data_aula__year=ano,
+            data_aula__month=mes,
+            aula_dada=True
+        ).annotate(
+            dia=TruncDay('data_aula')
+        ).values('dia').annotate(
+            total_aulas=Count('id'),
+            valor_total=Sum('valor_aula')
+        ).order_by('dia')
+
+        grafico_diario = []
+        for item in entradas_por_dia:
+            grafico_diario.append({
+                'dia': item['dia'].strftime('%d') if item['dia'] else '',
+                'data': item['dia'].strftime('%Y-%m-%d') if item['dia'] else '',
+                'total_aulas': item['total_aulas'],
+                'valor': float(item['valor_total'] or 0)
+            })
+
+        # ==========================================
+        # DADOS POR INSTRUTORA (se for estúdio)
+        # ==========================================
+        dados_instrutoras = []
+        if user.tipo == 'estudio':
+            instrutoras = estudio.instrutoras.select_related('instrutora').all()
+
+            for vinculo in instrutoras:
+                inst = vinculo.instrutora
+                aulas_inst = aulas_qs.filter(
+                    instrutora=inst,
+                    data_aula__year=ano,
+                    data_aula__month=mes,
+                    aula_dada=True
+                )
+
+                total = aulas_inst.count()
+                valor = aulas_inst.aggregate(Sum('valor_instrutora'))['valor_instrutora__sum'] or Decimal('0.00')
+
+                # Buscar contrato ativo
+                contrato = ContratoInstrutora.objects.filter(
+                    instrutora=inst,
+                    estudio=estudio,
+                    ativo=True
+                ).first()
+
+                dados_instrutoras.append({
+                    'id': inst.id,
+                    'nome': f"{inst.first_name} {inst.last_name}".strip() or inst.email,
+                    'email': inst.email,
+                    'foto_url': request.build_absolute_uri(inst.foto_perfil.url) if inst.foto_perfil else None,
+                    'total_aulas': total,
+                    'valor_a_receber': float(valor),
+                    'percentual': float(contrato.percentual_pagamento) if contrato else 0,
+                    'contrato_id': contrato.id if contrato else None,
+                })
+
+        # ==========================================
+        # GRÁFICO PIZZA - DISTRIBUIÇÃO (usando lucro real)
+        # ==========================================
+        grafico_pizza = [
+            {
+                'label': 'Lucro Estúdio',
+                'valor': float(lucro_real),  # Lucro real baseado nas entradas
+                'cor': '#34c759'
+            },
+            {
+                'label': 'Pagamento Instrutoras',
+                'valor': float(valor_instrutoras),
+                'cor': '#af52de'
+            }
+        ]
+
+        return Response({
+            'periodo': {
+                'mes': mes,
+                'ano': ano,
+                'mes_nome': calendar.month_name[mes],
+            },
+            'resumo_mes': {
+                'total_aulas': total_aulas_mes,
+                'valor_entradas': float(valor_entradas_mes),  # Matrículas do mês
+                'valor_instrutoras': float(valor_instrutoras),  # % das aulas dadas
+                'lucro_estudio': float(lucro_real),  # Entradas - Instrutoras
+                'total_matriculas': total_matriculas_mes,
+                'valor_matriculas': float(valor_matriculas_mes),
+                'valor_aulas_dadas': float(valor_total_aulas),  # Para referência
+            },
+            'resumo_ano': {
+                'total_aulas': total_aulas_ano,
+                'valor_entradas': float(valor_matriculas_ano),  # Entradas reais das matriculas
+                'valor_aulas_dadas': float(valor_total_ano),  # Valor base das aulas
+                'valor_instrutoras': float(valor_instrutoras_ano),
+                'lucro_estudio': float(valor_matriculas_ano - valor_instrutoras_ano),  # Lucro real
+            },
+            'status_aulas': {
+                'finalizadas': status_data['finalizadas'],
+                'nao_compareceu': status_data['nao_compareceu'],
+                'ausencia_justificada': status_data['ausencia_justificada'],
+                'ausencia_profissional': status_data['ausencia_profissional'],
+                'aguardando': status_data['aguardando'],
+            },
+            'graficos': {
+                'pizza': grafico_pizza,
+                'mensal': grafico_mensal,
+                'diario': grafico_diario,
+            },
+            'instrutoras': dados_instrutoras,
+        })
+
+
+class ResumoInstrutora(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, instrutora_id=None):
+        """
+        Resumo financeiro de uma instrutora específica
+        GET /api/financeiro/instrutora/{id}/
+        """
+        user = request.user
+
+        if user.tipo == 'instrutora':
+            instrutora_id = user.id
+        elif user.tipo != 'estudio':
+            return Response({'error': 'Acesso não autorizado'}, status=403)
+
+        mes = request.query_params.get('mes', timezone.now().month)
+        ano = request.query_params.get('ano', timezone.now().year)
+
+        try:
+            instrutora = Usuario.objects.get(id=instrutora_id, tipo='instrutora')
+        except Usuario.DoesNotExist:
+            return Response({'error': 'Instrutora não encontrada'}, status=404)
+
+        # Aulas do mês
+        aulas = AulaMinistrada.objects.filter(
+            instrutora=instrutora,
+            data_aula__year=ano,
+            data_aula__month=mes
+        )
+
+        aulas_finalizadas = aulas.filter(status='finalizada')
+        aulas_nao_compareceu = aulas.filter(status='nao_compareceu')
+        aulas_dadas = aulas.filter(aula_dada=True)
+
+        total_aulas = aulas_dadas.count()
+        valor_total = aulas_dadas.aggregate(Sum('valor_instrutora'))['valor_instrutora__sum'] or Decimal('0.00')
+
+        # Aulas por dia
+        aulas_por_dia = aulas_dadas.annotate(
+            dia=TruncDay('data_aula')
+        ).values('dia').annotate(
+            quantidade=Count('id'),
+            valor=Sum('valor_instrutora')
+        ).order_by('dia')
+
+        historico = []
+        for item in aulas_por_dia:
+            historico.append({
+                'data': item['dia'].strftime('%Y-%m-%d'),
+                'dia': item['dia'].strftime('%d/%m'),
+                'quantidade': item['quantidade'],
+                'valor': float(item['valor'] or 0)
+            })
+
+        # Buscar contrato
+        if user.tipo == 'estudio':
+            estudio = user.estudios_donos.first()
+        else:
+            vinculo = instrutora.estudios.first()
+            estudio = vinculo.estudio if vinculo else None
+
+        contrato = None
+        if estudio:
+            contrato = ContratoInstrutora.objects.filter(
+                instrutora=instrutora,
+                estudio=estudio,
+                ativo=True
+            ).first()
+
+        return Response({
+            'instrutora': {
+                'id': instrutora.id,
+                'nome': f"{instrutora.first_name} {instrutora.last_name}".strip() or instrutora.email,
+                'email': instrutora.email,
+                'foto_url': request.build_absolute_uri(instrutora.foto_perfil.url) if instrutora.foto_perfil else None,
+            },
+            'periodo': {
+                'mes': int(mes),
+                'ano': int(ano),
+            },
+            'resumo': {
+                'total_aulas': total_aulas,
+                'aulas_finalizadas': aulas_finalizadas.count(),
+                'aulas_nao_compareceu': aulas_nao_compareceu.count(),
+                'valor_a_receber': float(valor_total),
+            },
+            'contrato': {
+                'id': contrato.id if contrato else None,
+                'percentual': float(contrato.percentual_pagamento) if contrato else 0,
+                'data_inicio': contrato.data_inicio if contrato else None,
+            } if contrato else None,
+            'historico': historico,
+        })
+
+
+# ==========================================
+# RELATÓRIO MENSAL POR INSTRUTORA
+# ==========================================
+
+class RelatorioMensalInstrutora(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, instrutora_id=None):
+        """
+        Gera relatório detalhado mensal de uma instrutora
+        GET /api/financeiro/relatorio-mensal/{instrutora_id}/?mes=1&ano=2026
+        """
+        user = request.user
+        mes = request.query_params.get('mes', timezone.now().month)
+        ano = request.query_params.get('ano', timezone.now().year)
+
+        try:
+            mes = int(mes)
+            ano = int(ano)
+        except:
+            mes = timezone.now().month
+            ano = timezone.now().year
+
+        # Determinar instrutora
+        if user.tipo == 'instrutora':
+            instrutora_id = user.id
+        elif user.tipo != 'estudio':
+            return Response({'error': 'Acesso não autorizado'}, status=403)
+
+        try:
+            instrutora = Usuario.objects.get(id=instrutora_id, tipo='instrutora')
+        except Usuario.DoesNotExist:
+            return Response({'error': 'Instrutora não encontrada'}, status=404)
+
+        # Buscar contrato ativo
+        if user.tipo == 'estudio':
+            estudio = user.estudios_donos.first()
+        else:
+            vinculo = instrutora.estudios.first()
+            estudio = vinculo.estudio if vinculo else None
+
+        contrato = None
+        percentual = Decimal('0.00')
+        if estudio:
+            contrato = ContratoInstrutora.objects.filter(
+                instrutora=instrutora,
+                estudio=estudio,
+                ativo=True
+            ).first()
+            if contrato:
+                percentual = contrato.percentual_pagamento
+
+        # Buscar todas as aulas do mês ordenadas por data
+        aulas = AulaMinistrada.objects.filter(
+            instrutora=instrutora,
+            data_aula__year=ano,
+            data_aula__month=mes,
+            aula_dada=True
+        ).select_related(
+            'matricula_plano__aluno',
+            'matricula_plano__plano'
+        ).order_by('data_aula', 'horario_inicio')
+
+        # Agrupar aulas por dia
+        aulas_por_dia = {}
+        total_valor_aulas = Decimal('0.00')
+        total_valor_instrutora = Decimal('0.00')
+
+        for aula in aulas:
+            data_str = aula.data_aula.strftime('%Y-%m-%d')
+            if data_str not in aulas_por_dia:
+                aulas_por_dia[data_str] = {
+                    'data': data_str,
+                    'data_formatada': aula.data_aula.strftime('%d/%m/%Y'),
+                    'dia_semana': ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'][aula.data_aula.weekday()],
+                    'aulas': [],
+                    'total_aulas': 0,
+                    'total_valor': Decimal('0.00'),
+                    'total_instrutora': Decimal('0.00'),
+                }
+
+            aluno = aula.matricula_plano.aluno
+            plano = aula.matricula_plano.plano
+
+            aulas_por_dia[data_str]['aulas'].append({
+                'id': aula.id,
+                'horario': f"{aula.horario_inicio.strftime('%H:%M')} - {aula.horario_fim.strftime('%H:%M')}",
+                'aluno': f"{aluno.first_name} {aluno.last_name}".strip() or aluno.email,
+                'plano': plano.nome,
+                'valor_base_aula': float(aula.valor_base_aula_plano),
+                'percentual': float(aula.percentual_aplicado),
+                'valor_instrutora': float(aula.valor_instrutora),
+                'status': aula.get_status_display(),
+            })
+
+            aulas_por_dia[data_str]['total_aulas'] += 1
+            aulas_por_dia[data_str]['total_valor'] += aula.valor_base_aula_plano
+            aulas_por_dia[data_str]['total_instrutora'] += aula.valor_instrutora
+
+            total_valor_aulas += aula.valor_base_aula_plano
+            total_valor_instrutora += aula.valor_instrutora
+
+        # Converter para lista ordenada
+        dias_ordenados = sorted(aulas_por_dia.values(), key=lambda x: x['data'])
+
+        # Converter Decimal para float nos totais de cada dia
+        for dia in dias_ordenados:
+            dia['total_valor'] = float(dia['total_valor'])
+            dia['total_instrutora'] = float(dia['total_instrutora'])
+
+        # Meses para o nome
+        meses_nomes = ['', 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+                       'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
+
+        return Response({
+            'relatorio': {
+                'titulo': f"Relatório de Aulas - {meses_nomes[mes]} de {ano}",
+                'periodo': f"{meses_nomes[mes]} de {ano}",
+                'mes': mes,
+                'ano': ano,
+                'gerado_em': timezone.now().strftime('%d/%m/%Y %H:%M'),
+            },
+            'instrutora': {
+                'id': instrutora.id,
+                'nome': f"{instrutora.first_name} {instrutora.last_name}".strip() or instrutora.email,
+                'email': instrutora.email,
+                'percentual_contrato': float(percentual),
+            },
+            'resumo': {
+                'total_dias_trabalhados': len(dias_ordenados),
+                'total_aulas': aulas.count(),
+                'valor_total_aulas': float(total_valor_aulas),
+                'percentual_aplicado': float(percentual),
+                'valor_a_receber': float(total_valor_instrutora),
+            },
+            'detalhamento': dias_ordenados,
+        })
