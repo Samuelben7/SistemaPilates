@@ -13,6 +13,8 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import { fetchList, createResource, updateResource, patchResource, deleteResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 const DIAS_SEMANA = [
   { id: 0, nome: 'Segunda', nomeCompleto: 'Segunda-feira' },
@@ -67,14 +69,10 @@ export default function ScheduleManagementScreen({ navigation }) {
 
   const carregarDiasDisponiveis = async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      const response = await fetch('http://192.168.1.114:8000/api/dias/', {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
+      const result = await fetchList(API_ENDPOINTS.DIAS.BASE);
 
-      if (response.ok) {
-        const data = await response.json();
-        setDiasDisponiveis(data);
+      if (result.success) {
+        setDiasDisponiveis(result.data);
       }
     } catch (error) {
       console.error('Erro ao carregar dias:', error);
@@ -83,14 +81,10 @@ export default function ScheduleManagementScreen({ navigation }) {
 
   const carregarHorarios = async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      const response = await fetch('http://192.168.1.114:8000/api/horarios/', {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
+      const result = await fetchList(API_ENDPOINTS.HORARIOS.BASE);
 
-      if (response.ok) {
-        const data = await response.json();
-        setHorariosDisponiveis(data);
+      if (result.success) {
+        setHorariosDisponiveis(result.data);
       }
     } catch (error) {
       console.error('Erro ao carregar horários:', error);
@@ -99,42 +93,24 @@ export default function ScheduleManagementScreen({ navigation }) {
 
   const toggleDia = async (diaSemana) => {
     const diaExistente = diasDisponiveis.find(d => d.dia_semana === diaSemana);
-    
-    try {
-      const token = await AsyncStorage.getItem('@accessToken');
 
+    try {
       if (diaExistente) {
         // Atualizar status do dia
-        const response = await fetch(
-          `http://192.168.1.114:8000/api/dias/${diaExistente.id}/`,
-          {
-            method: 'PATCH',
-            headers: {
-              'Authorization': `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ ativo: !diaExistente.ativo }),
-          }
-        );
+        const endpoint = API_ENDPOINTS.DIAS.DETAIL(diaExistente.id);
+        const result = await patchResource(endpoint, { ativo: !diaExistente.ativo });
 
-        if (response.ok) {
+        if (result.success) {
           await carregarDiasDisponiveis();
         }
       } else {
         // Criar novo dia
-        const response = await fetch('http://192.168.1.114:8000/api/dias/', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            dia_semana: diaSemana,
-            ativo: true,
-          }),
+        const result = await createResource(API_ENDPOINTS.DIAS.BASE, {
+          dia_semana: diaSemana,
+          ativo: true,
         });
 
-        if (response.ok) {
+        if (result.success) {
           await carregarDiasDisponiveis();
         }
       }
@@ -211,37 +187,20 @@ export default function ScheduleManagementScreen({ navigation }) {
         capacidade_por_instrutora: parseInt(capacidade),
       };
 
-      let response;
+      let result;
       if (editandoHorario) {
-        response = await fetch(
-          `http://192.168.1.114:8000/api/horarios/${editandoHorario.id}/`,
-          {
-            method: 'PATCH',
-            headers: {
-              'Authorization': `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
-          }
-        );
+        const endpoint = API_ENDPOINTS.HORARIOS.DETAIL(editandoHorario.id);
+        result = await patchResource(endpoint, body);
       } else {
-        response = await fetch('http://192.168.1.114:8000/api/horarios/', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-        });
+        result = await createResource(API_ENDPOINTS.HORARIOS.BASE, body);
       }
 
-      if (response.ok) {
+      if (result.success) {
         await carregarHorarios();
         setModalHorarioVisible(false);
         Alert.alert('Sucesso! 🎉', 'Horário salvo com sucesso');
       } else {
-        const error = await response.json();
-        Alert.alert('Erro', error.message || 'Erro ao salvar horário');
+        Alert.alert('Erro', result.error || 'Erro ao salvar horário');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha ao salvar horário');
@@ -260,18 +219,14 @@ export default function ScheduleManagementScreen({ navigation }) {
           style: 'destructive',
           onPress: async () => {
             try {
-              const token = await AsyncStorage.getItem('@accessToken');
-              const response = await fetch(
-                `http://192.168.1.114:8000/api/horarios/${horarioId}/`,
-                {
-                  method: 'DELETE',
-                  headers: { 'Authorization': `Bearer ${token}` },
-                }
-              );
+              const endpoint = API_ENDPOINTS.HORARIOS.DETAIL(horarioId);
+              const result = await deleteResource(endpoint);
 
-              if (response.ok) {
+              if (result.success) {
                 await carregarHorarios();
                 Alert.alert('Sucesso', 'Horário excluído');
+              } else {
+                Alert.alert('Erro', result.error || 'Falha ao excluir horário');
               }
             } catch (error) {
               Alert.alert('Erro', 'Falha ao excluir horário');

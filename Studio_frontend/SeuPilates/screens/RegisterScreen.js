@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useTheme } from '../contexts/ThemeContext';
+import { register } from '../services/apiService';
 
 export default function RegisterScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme } = useTheme();
@@ -42,25 +43,22 @@ export default function RegisterScreen({ navigation }) {
     setLoading(true);
 
     try {
-      const response = await fetch('http://192.168.1.114:8000/api/register/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.toLowerCase().trim(),
-          password,
-          tipo: 'estudio',
-        }),
+      const result = await register({
+        email: email.toLowerCase().trim(),
+        password,
+        tipo: 'estudio',
       });
 
-      if (response.status === 200) {
+      if (result.success) {
         Alert.alert('Sucesso', 'Verifique seu email', [
           { text: 'OK', onPress: () => navigation.navigate('Login') },
         ]);
       } else {
-        Alert.alert('Erro', 'Erro ao cadastrar');
+        Alert.alert('Erro', result.error || 'Erro ao cadastrar');
       }
-    } catch {
+    } catch (error) {
       Alert.alert('Erro', 'Falha de conexão');
+      console.error('Erro ao registrar:', error);
     } finally {
       setLoading(false);
     }

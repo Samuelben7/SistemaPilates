@@ -16,6 +16,8 @@ import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '../contexts/ThemeContext';
+import { patchResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function EditProfileScreen({ navigation }) {
   const { isDarkMode, theme } = useTheme();
@@ -170,16 +172,14 @@ export default function EditProfileScreen({ navigation }) {
     setLoading(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
       // Definir o endpoint baseado no tipo de usuário
       let endpoint = '';
       if (userTipo === 'instrutor' || userTipo === 'instrutora') {
-        endpoint = `http://192.168.1.114:8000/api/instrutoras/${userId}/`;
+        endpoint = API_ENDPOINTS.INSTRUTORAS.DETAIL(userId);
       } else if (userTipo === 'aluno') {
-        endpoint = `http://192.168.1.114:8000/api/alunos/${userId}/`;
+        endpoint = API_ENDPOINTS.ALUNOS.DETAIL(userId);
       } else if (userTipo === 'estudio') {
-        endpoint = `http://192.168.1.114:8000/api/estudios/${userId}/`;
+        endpoint = API_ENDPOINTS.ESTUDIOS.DETAIL(userId);
       } else {
         Alert.alert('Erro', 'Tipo de usuário inválido');
         setLoading(false);
@@ -190,9 +190,9 @@ export default function EditProfileScreen({ navigation }) {
       formData.append('first_name', firstName.trim());
       formData.append('last_name', lastName.trim());
       formData.append('email', email.toLowerCase().trim());
-      
+
       if (cpfCnpj) formData.append('cpf_cnpj', cpfCnpj.replace(/\D/g, ''));
-      
+
       // Formatar data de nascimento corretamente
       let dataFormatada = '';
       if (dataNascimento) {
@@ -202,7 +202,7 @@ export default function EditProfileScreen({ navigation }) {
           formData.append('data_nascimento', dataFormatada);
         }
       }
-      
+
       if (cep) formData.append('cep', cep.replace(/\D/g, ''));
       if (estado) formData.append('estado', estado.toUpperCase());
       if (bairro) formData.append('bairro', bairro.trim());
@@ -221,17 +221,10 @@ export default function EditProfileScreen({ navigation }) {
         });
       }
 
-      const response = await fetch(endpoint, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-        body: formData,
-      });
+      const result = await patchResource(endpoint, formData, true); // true = isFormData
 
-      const data = await response.json();
-
-      if (response.ok) {
+      if (result.success) {
+        const data = result.data;
         // Atualizar AsyncStorage
         await AsyncStorage.multiSet([
           ['@userFirstName', firstName.trim()],
@@ -252,7 +245,7 @@ export default function EditProfileScreen({ navigation }) {
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);
       } else {
-        Alert.alert('Erro', data.message || 'Erro ao atualizar perfil');
+        Alert.alert('Erro', result.error || 'Erro ao atualizar perfil');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão com o servidor');

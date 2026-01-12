@@ -12,7 +12,9 @@ from .views import (
     PagamentoInstrutoraViewSet,
     DashboardFinanceiroView,
     ResumoInstrutora,
-    RelatorioMensalInstrutora
+    RelatorioMensalInstrutora,
+    AniversariosView,
+    EstatisticasAtendimentosView
 )
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -51,4 +53,10 @@ urlpatterns = [
     # Relatório Mensal por Instrutora
     path("financeiro/relatorio-mensal/<int:instrutora_id>/", RelatorioMensalInstrutora.as_view(), name="relatorio-mensal-instrutora"),
     path("financeiro/meu-relatorio/", RelatorioMensalInstrutora.as_view(), name="meu-relatorio-mensal"),
+
+    # Aniversariantes e Aniversários de Matrícula
+    path("aniversarios/", AniversariosView.as_view(), name="aniversarios"),
+
+    # Estatísticas de Atendimentos (Home)
+    path("estatisticas-atendimentos/", EstatisticasAtendimentosView.as_view(), name="estatisticas-atendimentos"),
 ]

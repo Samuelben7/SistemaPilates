@@ -8,20 +8,29 @@ import {
   Dimensions,
   TouchableWithoutFeedback,
   Image,
+  Alert,
+  ScrollView,
+  Platform,
+  StatusBar,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useNavigation } from '@react-navigation/native';
 
-const { width, height } = Dimensions.get('window');
-const DRAWER_WIDTH = width * 0.75;
+const { width } = Dimensions.get('window');
+const DRAWER_WIDTH = width * 0.78;
 
 export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleTheme }) {
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const slideAnim = useRef(new Animated.Value(DRAWER_WIDTH)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
-  
+
   const [userData, setUserData] = useState({
     nome: 'Usuário',
     email: 'usuario@email.com',
     foto: '',
+    tipo: '',
   });
 
   // Carregar dados do usuário do AsyncStorage
@@ -41,14 +50,15 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
         '@estudioNome',
         '@estudioLogo',
       ]);
-      
-      const tipo = userTipo[1];
+
+      const tipo = userTipo[1] || '';
       const isEstudio = tipo === 'estudio';
-      
+
       setUserData({
         nome: isEstudio ? (estudioNome[1] || 'Estúdio') : (nome[1] || 'Usuário'),
         email: email[1] || 'usuario@email.com',
         foto: isEstudio ? (estudioLogo[1] || '') : (foto[1] || ''),
+        tipo: tipo,
       });
     } catch (error) {
       console.log('Erro ao carregar dados do usuário:', error);
@@ -109,36 +119,87 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
     }
   }, [isVisible]);
 
-  const menuItems = [
-    { id: 1, nome: 'Minha Agenda', icon: '📅', screen: 'MinhaAgenda' },
-    { id: 2, nome: 'Gestão de Agendas', icon: '📊', screen: 'GestaoAgendas' },
-    { id: 3, nome: 'Agenda Geral', icon: '🗓️', screen: 'AgendaGeral' },
-    { id: 4, nome: 'Horários', icon: '⏰', screen: 'Horarios' },
-    { id: 5, nome: 'Configurações', icon: '⚙️', screen: 'Configuracoes' },
-    { id: 6, nome: 'Sobre', icon: 'ℹ️', screen: 'Sobre' },
-    { id: 7, nome: 'Ajuda', icon: '❓', screen: 'Ajuda' },
-  ];
+  // Menu items baseado no tipo de usuário
+  const getMenuItems = () => {
+    const baseItems = [
+      { id: 1, nome: 'Meu Perfil', icon: '👤', screen: 'EditProfileScreen' },
+      { id: 2, nome: 'Minha Agenda', icon: '📅', screen: 'AgendaInstrutoras' },
+    ];
+
+    // Items específicos para estúdio/instrutora
+    if (userData.tipo === 'estudio' || userData.tipo === 'instrutora') {
+      baseItems.push(
+        { id: 3, nome: 'Alunos', icon: '👥', screen: 'ListarAlunosScreen' },
+        { id: 4, nome: 'Instrutoras', icon: '👩‍🏫', screen: 'ListarInstrutorasScreen' },
+      );
+    }
+
+    // Items comuns
+    baseItems.push(
+      { id: 5, nome: 'Meu Estúdio', icon: '🏢', screen: 'SetupScreen' },
+      { id: 6, nome: 'Financeiro', icon: '💰', screen: 'FinanceiroScreen' },
+      { id: 7, nome: 'Configurações', icon: '⚙️', screen: 'ConfiguracoesScreen' },
+      { id: 8, nome: 'Ajuda', icon: '❓', screen: 'AjudaScreen' },
+    );
+
+    return baseItems;
+  };
+
+  const menuItems = getMenuItems();
 
   const handleMenuPress = (screen) => {
-    console.log(`Navegar para ${screen}`);
     onClose();
-    // navigation.navigate(screen);
+    
+    // Verifica se a tela existe antes de navegar
+    try {
+      setTimeout(() => {
+        navigation.navigate(screen);
+      }, 300);
+    } catch (error) {
+      console.log(`❌ Tela ${screen} não encontrada:`, error);
+      Alert.alert('Aviso', `A tela ${screen} ainda não foi implementada`);
+    }
   };
 
   const handleLogout = async () => {
-    try {
-      // Limpar todos os dados do AsyncStorage, exceto o tema
-      const savedTheme = await AsyncStorage.getItem('@theme');
-      await AsyncStorage.clear();
-      if (savedTheme) {
-        await AsyncStorage.setItem('@theme', savedTheme);
-      }
-      console.log('Logout realizado');
-      onClose();
-      // navigation.navigate('Login');
-    } catch (error) {
-      console.log('Erro ao fazer logout:', error);
-    }
+    Alert.alert(
+      'Confirmar Saída',
+      'Deseja realmente sair da sua conta?',
+      [
+        {
+          text: 'Cancelar',
+          style: 'cancel',
+        },
+        {
+          text: 'Sair',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              // Limpar todos os dados do AsyncStorage, exceto o tema
+              const savedTheme = await AsyncStorage.getItem('@theme');
+              await AsyncStorage.clear();
+              if (savedTheme) {
+                await AsyncStorage.setItem('@theme', savedTheme);
+              }
+              
+              console.log('✅ Logout realizado com sucesso');
+              onClose();
+              
+              // Navega para Splash que vai redirecionar para Login/Register
+              setTimeout(() => {
+                navigation.reset({
+                  index: 0,
+                  routes: [{ name: 'Splash' }],
+                });
+              }, 300);
+            } catch (error) {
+              console.log('❌ Erro ao fazer logout:', error);
+              Alert.alert('Erro', 'Não foi possível fazer logout');
+            }
+          },
+        },
+      ]
+    );
   };
 
   if (!isVisible) return null;
@@ -164,12 +225,18 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
           {
             backgroundColor: drawerTheme.background,
             transform: [{ translateX: slideAnim }],
+            paddingTop: insets.top || 20,
+            paddingBottom: insets.bottom || 20,
           },
         ]}
       >
         {/* Header com foto de perfil */}
         <View style={[styles.header, { borderBottomColor: drawerTheme.border }]}>
-          <View style={styles.profileContainer}>
+          <TouchableOpacity
+            style={styles.profileContainer}
+            onPress={() => handleMenuPress('EditProfileScreen')}
+            activeOpacity={0.7}
+          >
             {userData.foto ? (
               <Image
                 source={{ uri: userData.foto }}
@@ -179,23 +246,34 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
             ) : (
               <View style={[styles.avatarCircle, { backgroundColor: drawerTheme.primary }]}>
                 <Text style={styles.avatarText}>
-                  {userData.nome ? userData.nome.charAt(0).toUpperCase() : '👤'}
+                  {userData.nome ? userData.nome.charAt(0).toUpperCase() : '?'}
                 </Text>
               </View>
             )}
             <View style={styles.profileInfo}>
-              <Text style={[styles.profileName, { color: drawerTheme.text }]}>
+              <Text style={[styles.profileName, { color: drawerTheme.text }]} numberOfLines={1}>
                 {userData.nome}
               </Text>
-              <Text style={[styles.profileEmail, { color: drawerTheme.textSecondary }]}>
+              <Text style={[styles.profileEmail, { color: drawerTheme.textSecondary }]} numberOfLines={1}>
                 {userData.email}
               </Text>
+              {userData.tipo && (
+                <View style={[styles.tipoBadge, { backgroundColor: drawerTheme.primary + '30' }]}>
+                  <Text style={[styles.tipoText, { color: drawerTheme.primary }]}>
+                    {userData.tipo.charAt(0).toUpperCase() + userData.tipo.slice(1)}
+                  </Text>
+                </View>
+              )}
             </View>
-          </View>
+          </TouchableOpacity>
         </View>
 
-        {/* Menu Items */}
-        <View style={styles.menuContainer}>
+        {/* Menu Items com ScrollView */}
+        <ScrollView
+          style={styles.menuContainer}
+          contentContainerStyle={styles.menuContent}
+          showsVerticalScrollIndicator={false}
+        >
           {menuItems.map((item) => (
             <TouchableOpacity
               key={item.id}
@@ -262,42 +340,32 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
               />
             </View>
           </TouchableOpacity>
+        </ScrollView>
 
-          {/* Separador */}
-          <View style={[styles.separator, { backgroundColor: drawerTheme.border }]} />
-
-          {/* Sair */}
+        {/* Footer fixo com Sair */}
+        <View style={[styles.footer, { borderTopColor: drawerTheme.border }]}>
+          {/* Botão Sair */}
           <TouchableOpacity
-            style={styles.menuItem}
+            style={styles.logoutButton}
             onPress={handleLogout}
             activeOpacity={0.7}
           >
-            <View style={styles.menuItemLeft}>
-              <View
-                style={[
-                  styles.iconContainer,
-                  { backgroundColor: '#ff453a20' },
-                ]}
-              >
-                <Text style={styles.menuIcon}>🚪</Text>
-              </View>
-              <Text style={[styles.menuText, { color: '#ff453a' }]}>
-                Sair
-              </Text>
+            <View
+              style={[
+                styles.iconContainer,
+                { backgroundColor: '#ff453a20' },
+              ]}
+            >
+              <Text style={styles.menuIcon}>🚪</Text>
             </View>
-            <Text style={[styles.chevron, { color: '#ff453a' }]}>
-              ›
+            <Text style={[styles.menuText, { color: '#ff453a' }]}>
+              Sair da Conta
             </Text>
           </TouchableOpacity>
-        </View>
 
-        {/* Footer */}
-        <View style={styles.footer}>
+          {/* Versão */}
           <Text style={[styles.footerText, { color: drawerTheme.textSecondary }]}>
             Studio Manager v1.0
-          </Text>
-          <Text style={[styles.footerText, { color: drawerTheme.textSecondary }]}>
-            © 2024 - Todos os direitos reservados
           </Text>
         </View>
       </Animated.View>
@@ -334,9 +402,8 @@ const styles = StyleSheet.create({
   },
 
   header: {
-    paddingTop: 60,
-    paddingBottom: 20,
-    paddingHorizontal: 20,
+    paddingVertical: 16,
+    paddingHorizontal: 16,
     borderBottomWidth: 1,
   },
 
@@ -346,21 +413,23 @@ const styles = StyleSheet.create({
   },
 
   avatarCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     alignItems: 'center',
     justifyContent: 'center',
   },
 
   avatarImage: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
   },
 
   avatarText: {
-    fontSize: 32,
+    fontSize: 24,
+    color: '#fff',
+    fontWeight: 'bold',
   },
 
   profileInfo: {
@@ -369,26 +438,43 @@ const styles = StyleSheet.create({
   },
 
   profileName: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: 'bold',
-    marginBottom: 4,
+    marginBottom: 2,
   },
 
   profileEmail: {
-    fontSize: 13,
+    fontSize: 12,
+    marginBottom: 6,
+  },
+
+  tipoBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+
+  tipoText: {
+    fontSize: 10,
+    fontWeight: '600',
   },
 
   menuContainer: {
     flex: 1,
+  },
+
+  menuContent: {
     paddingTop: 8,
+    paddingBottom: 16,
   },
 
   menuItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 16,
-    paddingHorizontal: 20,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     borderBottomWidth: 0.5,
   },
 
@@ -399,8 +485,8 @@ const styles = StyleSheet.create({
   },
 
   iconContainer: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
@@ -408,47 +494,53 @@ const styles = StyleSheet.create({
   },
 
   menuIcon: {
-    fontSize: 20,
+    fontSize: 18,
   },
 
   menuText: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '500',
   },
 
   chevron: {
-    fontSize: 28,
+    fontSize: 24,
     fontWeight: '300',
   },
 
   separator: {
-    height: 8,
+    height: 6,
     marginVertical: 4,
   },
 
   toggleContainer: {
-    width: 48,
-    height: 28,
-    borderRadius: 14,
+    width: 44,
+    height: 26,
+    borderRadius: 13,
     padding: 2,
     justifyContent: 'center',
   },
 
   toggleCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
   },
 
   footer: {
-    padding: 20,
-    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.1)',
+  },
+
+  logoutButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    marginBottom: 8,
   },
 
   footerText: {
-    fontSize: 11,
-    marginBottom: 4,
+    fontSize: 10,
+    textAlign: 'center',
   },
 });

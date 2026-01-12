@@ -20,8 +20,11 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
-
-const API_URL = 'http://192.168.1.114:8000/api';
+import BottomTabBar from '../components/BottomTabBar';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import { fetchList, createResource, updateResource, patchResource, apiPost } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -185,7 +188,7 @@ const DonutChart = ({ data, size = 180, centerText, centerValue, theme }) => {
 // ==========================================
 // COMPONENTE GRAFICO DE BARRAS (EVOLUCAO MENSAL)
 // ==========================================
-const BarChart = ({ data, height = 150, theme, showLucro = true }) => {
+const BarChart = ({ data, height = 180, theme }) => {
   if (!data || data.length === 0) {
     return (
       <View style={[styles.emptyChart, { height }]}>
@@ -196,53 +199,108 @@ const BarChart = ({ data, height = 150, theme, showLucro = true }) => {
     );
   }
 
-  // Usar lucro se disponivel, senao usar valor_total
-  const maxValue = Math.max(...data.map(d => {
-    if (showLucro && d.lucro !== undefined) return d.lucro;
-    return d.valor_total || d.valor || 0;
-  }));
-  const barWidth = Math.min(40, (SCREEN_WIDTH - 80) / data.length - 8);
+  // Cores do grafico
+  const COR_LUCRO = '#34c759';  // Verde - Lucro Estudio
+  const COR_INSTRUTORAS = '#af52de'; // Roxo - Pagamento Instrutoras
+
+  // Encontrar valor maximo para escala (considerando ambas as barras)
+  const maxValue = Math.max(...data.map(d =>
+    Math.max(d.lucro || 0, d.valor_instrutora || 0)
+  ));
+
+  const barWidth = 24;
+  const groupWidth = 70; // Largura de cada grupo (mes)
+  const chartHeight = height - 60; // Espaco para legenda
 
   // Formatar valor para exibicao
   const formatValue = (value) => {
     if (value >= 1000) {
-      return `R$${(value / 1000).toFixed(1)}k`;
+      return `${(value / 1000).toFixed(1)}k`;
     }
-    return `R$${value.toFixed(0)}`;
+    return Math.round(value);
   };
 
   return (
-    <View style={[styles.barChartContainer, { height }]}>
-      <View style={styles.barChartBars}>
-        {data.map((item, index) => {
-          // Usar lucro se showLucro for true e lucro estiver disponivel
-          const valor = showLucro && item.lucro !== undefined
-            ? item.lucro
-            : (item.valor_total || item.valor || 0);
-          const barHeight = maxValue > 0 ? (valor / maxValue) * (height - 40) : 0;
-
-          return (
-            <View key={index} style={styles.barItem}>
-              <Text style={[styles.barValue, { color: valor >= 0 ? STATUS_COLORS.finalizada : STATUS_COLORS.nao_compareceu }]}>
-                {formatValue(valor)}
-              </Text>
-              <View
-                style={[
-                  styles.bar,
-                  {
-                    height: Math.max(barHeight, 4),
-                    width: barWidth,
-                    backgroundColor: valor >= 0 ? theme.primary : STATUS_COLORS.nao_compareceu,
-                  },
-                ]}
-              />
-              <Text style={[styles.barLabel, { color: theme.textSecondary }]}>
-                {item.mes_nome || item.dia}
-              </Text>
-            </View>
-          );
-        })}
+    <View style={{ height }}>
+      {/* Legenda no topo */}
+      <View style={styles.barChartLegend}>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: COR_LUCRO }]} />
+          <Text style={[styles.legendText, { color: theme.textSecondary }]}>Lucro Estudio</Text>
+        </View>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: COR_INSTRUTORAS }]} />
+          <Text style={[styles.legendText, { color: theme.textSecondary }]}>Instrutoras</Text>
+        </View>
       </View>
+
+      {/* Grafico com scroll horizontal */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={true}
+        contentContainerStyle={styles.barChartScrollContent}
+      >
+        <View style={[styles.barChartContainer, { height: chartHeight }]}>
+          <View style={styles.barChartBars}>
+            {data.map((item, index) => {
+              const valorLucro = item.lucro || 0;
+              const valorInstrutoras = item.valor_instrutora || 0;
+
+              const barHeightLucro = maxValue > 0 ? (valorLucro / maxValue) * (chartHeight - 60) : 0;
+              const barHeightInstrutoras = maxValue > 0 ? (valorInstrutoras / maxValue) * (chartHeight - 60) : 0;
+
+              return (
+                <View key={index} style={[styles.barGroupItem, { width: groupWidth }]}>
+                  {/* Barras lado a lado */}
+                  <View style={styles.barPairContainer}>
+                    {/* Barra Lucro (Verde) */}
+                    <View style={styles.barWithValue}>
+                      <Text style={[styles.barValueTop, { color: COR_LUCRO }]}>
+                        {formatValue(valorLucro)}
+                      </Text>
+                      <View
+                        style={[
+                          styles.bar,
+                          {
+                            height: Math.max(barHeightLucro, 4),
+                            width: barWidth,
+                            backgroundColor: COR_LUCRO,
+                            borderTopLeftRadius: 4,
+                            borderTopRightRadius: 4,
+                          },
+                        ]}
+                      />
+                    </View>
+                    {/* Barra Instrutoras (Roxo) */}
+                    <View style={[styles.barWithValue, { marginLeft: 4 }]}>
+                      <Text style={[styles.barValueTop, { color: COR_INSTRUTORAS }]}>
+                        {formatValue(valorInstrutoras)}
+                      </Text>
+                      <View
+                        style={[
+                          styles.bar,
+                          {
+                            height: Math.max(barHeightInstrutoras, 4),
+                            width: barWidth,
+                            backgroundColor: COR_INSTRUTORAS,
+                            borderTopLeftRadius: 4,
+                            borderTopRightRadius: 4,
+                          },
+                        ]}
+                      />
+                    </View>
+                  </View>
+
+                  {/* Label do mes */}
+                  <Text style={[styles.barLabel, { color: theme.text }]}>
+                    {item.mes_nome || item.dia}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      </ScrollView>
     </View>
   );
 };
@@ -312,7 +370,6 @@ export default function FinanceiroScreen({ navigation }) {
   // ==========================================
   const loadDashboard = useCallback(async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
       const userData = await AsyncStorage.getItem('@userData');
 
       if (userData) {
@@ -320,22 +377,21 @@ export default function FinanceiroScreen({ navigation }) {
         setUserTipo(user.tipo);
       }
 
-      let url = `${API_URL}/financeiro/dashboard/?mes=${mesSelecionado}&ano=${anoSelecionado}`;
+      const params = {
+        mes: mesSelecionado,
+        ano: anoSelecionado,
+      };
+
       if (instrutoraSelecionada) {
-        url += `&instrutora_id=${instrutoraSelecionada}`;
+        params.instrutora_id = instrutoraSelecionada;
       }
 
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const result = await fetchList(API_ENDPOINTS.FINANCEIRO.DASHBOARD, params);
 
-      if (response.ok) {
-        const data = await response.json();
-        setDashboardData(data);
+      if (result.success) {
+        setDashboardData(result.data);
       } else {
-        console.error('Erro ao carregar dashboard');
+        console.error('Erro ao carregar dashboard:', result.error);
       }
     } catch (error) {
       console.error('Erro:', error);
@@ -372,58 +428,38 @@ export default function FinanceiroScreen({ navigation }) {
     setSalvandoPercentual(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
       if (selectedInstrutoraDetail.contrato_id) {
         // Atualizar contrato existente
-        const response = await fetch(
-          `${API_URL}/contratos_instrutoras/${selectedInstrutoraDetail.contrato_id}/`,
-          {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              percentual_pagamento: percentual,
-            }),
-          }
-        );
+        const endpoint = API_ENDPOINTS.CONTRATOS.DETAIL(selectedInstrutoraDetail.contrato_id);
+        const result = await patchResource(endpoint, {
+          percentual_pagamento: percentual,
+        });
 
-        if (response.ok) {
+        if (result.success) {
           Alert.alert('Sucesso', 'Percentual atualizado com sucesso');
           setShowPercentualModal(false);
           setNovoPercentual('');
           loadDashboard();
         } else {
-          const errorData = await response.json();
-          Alert.alert('Erro', errorData.detail || 'Falha ao atualizar percentual');
+          Alert.alert('Erro', result.error || 'Falha ao atualizar percentual');
         }
       } else {
         // Criar novo contrato
         const hoje = new Date().toISOString().split('T')[0];
-        const response = await fetch(`${API_URL}/contratos_instrutoras/`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            instrutora: selectedInstrutoraDetail.id,
-            percentual_pagamento: percentual,
-            data_inicio: hoje,
-            ativo: true,
-          }),
+        const result = await createResource(API_ENDPOINTS.CONTRATOS.BASE, {
+          instrutora: selectedInstrutoraDetail.id,
+          percentual_pagamento: percentual,
+          data_inicio: hoje,
+          ativo: true,
         });
 
-        if (response.ok) {
+        if (result.success) {
           Alert.alert('Sucesso', 'Contrato criado com sucesso');
           setShowPercentualModal(false);
           setNovoPercentual('');
           loadDashboard();
         } else {
-          const errorData = await response.json();
-          Alert.alert('Erro', errorData.detail || 'Falha ao criar contrato');
+          Alert.alert('Erro', result.error || 'Falha ao criar contrato');
         }
       }
     } catch (error) {
@@ -442,20 +478,18 @@ export default function FinanceiroScreen({ navigation }) {
     setShowRelatorioModal(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      const url = `${API_URL}/financeiro/relatorio-mensal/${instrutora.id}/?mes=${mesSelecionado}&ano=${anoSelecionado}`;
+      const params = {
+        instrutora_id: instrutora.id,
+        mes: mesSelecionado,
+        ano: anoSelecionado,
+      };
 
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const result = await fetchList(`${API_ENDPOINTS.AULAS.BASE}relatorio_instrutora/`, params);
 
-      if (response.ok) {
-        const data = await response.json();
-        setRelatorioData(data);
+      if (result.success) {
+        setRelatorioData(result.data);
       } else {
-        Alert.alert('Erro', 'Falha ao gerar relatorio');
+        Alert.alert('Erro', result.error || 'Falha ao gerar relatorio');
         setShowRelatorioModal(false);
       }
     } catch (error) {
@@ -468,38 +502,245 @@ export default function FinanceiroScreen({ navigation }) {
   };
 
   // ==========================================
-  // COMPARTILHAR RELATORIO
+  // RECALCULAR VALORES DAS AULAS
+  // ==========================================
+  const recalcularValores = async () => {
+    try {
+      const result = await apiPost(`${API_ENDPOINTS.AULAS.BASE}recalcular_valores/`, {});
+
+      if (result.success) {
+        Alert.alert('Sucesso', result.data.message || 'Valores recalculados com sucesso');
+        loadDashboard(); // Recarregar dados
+      } else {
+        Alert.alert('Erro', result.error || 'Falha ao recalcular valores');
+      }
+    } catch (error) {
+      console.error('Erro:', error);
+      Alert.alert('Erro', 'Falha ao recalcular valores');
+    }
+  };
+
+  // ==========================================
+  // GERAR HTML DO RELATORIO PDF
+  // ==========================================
+  const gerarHtmlRelatorio = () => {
+    if (!relatorioData) return '';
+
+    const { estudio, instrutora, periodo, aulas, resumo } = relatorioData;
+    const logoHtml = estudio.logo_url
+      ? `<img src="${estudio.logo_url}" style="width: 50px; height: 50px; object-fit: contain;" />`
+      : `<div style="width: 50px; height: 50px; background: #8B5CF6; border-radius: 25px; display: flex; align-items: center; justify-content: center; color: white; font-size: 18px; font-weight: bold;">${estudio.nome?.charAt(0) || 'S'}</div>`;
+
+    const aulasRows = aulas.map((aula, index) => `
+      <tr style="background: ${index % 2 === 0 ? '#f9f9f9' : '#ffffff'};">
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 10px;">${aula.data}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 10px;">${aula.horario}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 10px;">${aula.aluno}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 10px;">${aula.plano}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-size: 10px;">R$ ${aula.valor_aula.toFixed(2)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 10px;">${aula.percentual}%</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-weight: bold; color: #8B5CF6; font-size: 10px;">R$ ${aula.valor_instrutora.toFixed(2)}</td>
+      </tr>
+    `).join('');
+
+    return `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="UTF-8">
+        <style>
+          body {
+            font-family: Arial, sans-serif;
+            padding: 15px;
+            color: #333;
+            font-size: 11px;
+          }
+          .header {
+            text-align: center;
+            margin-bottom: 15px;
+            border-bottom: 2px solid #8B5CF6;
+            padding-bottom: 10px;
+          }
+          .logo {
+            margin-bottom: 5px;
+          }
+          .estudio-nome {
+            font-size: 16px;
+            font-weight: bold;
+            color: #8B5CF6;
+            margin-bottom: 3px;
+          }
+          .info-section {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 15px;
+            padding: 10px;
+            background: #f5f3ff;
+            border-radius: 6px;
+          }
+          .info-box {
+            text-align: center;
+          }
+          .info-label {
+            font-size: 9px;
+            color: #666;
+          }
+          .info-value {
+            font-size: 12px;
+            font-weight: bold;
+            color: #333;
+          }
+          table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+            font-size: 10px;
+          }
+          th {
+            background: #8B5CF6;
+            color: white;
+            padding: 6px 4px;
+            text-align: center;
+            border: 1px solid #7c3aed;
+            font-size: 9px;
+          }
+          .total-row {
+            background: #8B5CF6 !important;
+            color: white;
+            font-weight: bold;
+          }
+          .total-row td {
+            padding: 8px 6px;
+            border: 1px solid #7c3aed;
+            font-size: 11px;
+          }
+          .footer {
+            margin-top: 15px;
+            text-align: center;
+            font-size: 9px;
+            color: #999;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div class="logo">
+            ${logoHtml}
+          </div>
+          <div class="estudio-nome">${estudio.nome || 'Estudio'}</div>
+          ${estudio.endereco ? `<div style="font-size: 12px; color: #666;">${estudio.endereco}</div>` : ''}
+        </div>
+
+        <h3 style="text-align: center; color: #333; margin: 10px 0; font-size: 14px;">Relatorio de Aulas - ${periodo.mes_nome} ${periodo.ano}</h3>
+
+        <div class="info-section">
+          <div class="info-box">
+            <div class="info-label">Instrutora</div>
+            <div class="info-value">${instrutora.nome}</div>
+          </div>
+          <div class="info-box">
+            <div class="info-label">Percentual</div>
+            <div class="info-value">${instrutora.percentual}%</div>
+          </div>
+          <div class="info-box">
+            <div class="info-label">Total Aulas</div>
+            <div class="info-value">${resumo.total_aulas}</div>
+          </div>
+          <div class="info-box">
+            <div class="info-label">Total a Receber</div>
+            <div class="info-value" style="color: #8B5CF6;">R$ ${resumo.total_valor.toFixed(2)}</div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 10%;">Data</th>
+              <th style="width: 12%;">Horario</th>
+              <th style="width: 28%;">Aluno</th>
+              <th style="width: 20%;">Plano</th>
+              <th style="width: 10%;">Aula</th>
+              <th style="width: 6%;">%</th>
+              <th style="width: 14%;">Valor</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${aulasRows}
+            <tr class="total-row">
+              <td colspan="6" style="text-align: right;">TOTAL A RECEBER:</td>
+              <td style="text-align: right;">R$ ${resumo.total_valor.toFixed(2)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="footer">
+          Relatorio gerado em ${new Date().toLocaleDateString('pt-BR')} as ${new Date().toLocaleTimeString('pt-BR')}
+        </div>
+      </body>
+      </html>
+    `;
+  };
+
+  // ==========================================
+  // GERAR E COMPARTILHAR PDF
   // ==========================================
   const compartilharRelatorio = async () => {
     if (!relatorioData) return;
 
-    let texto = `${relatorioData.relatorio.titulo}\n`;
-    texto += `Gerado em: ${relatorioData.relatorio.gerado_em}\n\n`;
-    texto += `Instrutora: ${relatorioData.instrutora.nome}\n`;
-    texto += `Percentual: ${relatorioData.instrutora.percentual_contrato}%\n\n`;
-    texto += `=== RESUMO ===\n`;
-    texto += `Dias trabalhados: ${relatorioData.resumo.total_dias_trabalhados}\n`;
-    texto += `Total de aulas: ${relatorioData.resumo.total_aulas}\n`;
-    texto += `Valor a receber: R$ ${relatorioData.resumo.valor_a_receber.toFixed(2)}\n\n`;
-    texto += `=== DETALHAMENTO ===\n`;
+    try {
+      const html = gerarHtmlRelatorio();
 
-    relatorioData.detalhamento.forEach((dia) => {
-      texto += `\n${dia.data_formatada} (${dia.dia_semana})\n`;
-      dia.aulas.forEach((aula) => {
-        texto += `  ${aula.horario} - ${aula.aluno}\n`;
-        texto += `    Plano: ${aula.plano}\n`;
-        texto += `    Valor base: R$ ${aula.valor_base_aula.toFixed(2)}\n`;
-        texto += `    Seu ${aula.percentual}%: R$ ${aula.valor_instrutora.toFixed(2)}\n`;
+      // Gerar PDF
+      const { uri } = await Print.printToFileAsync({
+        html,
+        base64: false,
       });
-      texto += `  Subtotal dia: R$ ${dia.total_instrutora.toFixed(2)}\n`;
+
+      // Verificar se pode compartilhar
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'application/pdf',
+          dialogTitle: `Relatorio ${relatorioData.instrutora?.nome || 'Instrutora'}`,
+          UTI: 'com.adobe.pdf',
+        });
+      } else {
+        Alert.alert('PDF Gerado', `Arquivo salvo em: ${uri}`);
+      }
+    } catch (error) {
+      console.error('Erro ao gerar PDF:', error);
+      Alert.alert('Erro', 'Falha ao gerar PDF');
+    }
+  };
+
+  // ==========================================
+  // COMPARTILHAR COMO TEXTO (alternativa)
+  // ==========================================
+  const compartilharTexto = async () => {
+    if (!relatorioData) return;
+
+    const { estudio, instrutora, periodo, aulas, resumo } = relatorioData;
+
+    let texto = `${estudio.nome || 'Estudio'}\n`;
+    texto += `================================\n`;
+    texto += `Relatorio: ${periodo.mes_nome} ${periodo.ano}\n`;
+    texto += `Instrutora: ${instrutora.nome}\n`;
+    texto += `Percentual: ${instrutora.percentual}%\n\n`;
+    texto += `=== AULAS ===\n`;
+
+    aulas.forEach((aula) => {
+      texto += `${aula.data} | ${aula.horario}\n`;
+      texto += `  Aluno: ${aula.aluno}\n`;
+      texto += `  Valor: R$ ${aula.valor_instrutora.toFixed(2)}\n\n`;
     });
 
-    texto += `\n=== TOTAL A RECEBER: R$ ${relatorioData.resumo.valor_a_receber.toFixed(2)} ===`;
+    texto += `================================\n`;
+    texto += `Total Aulas: ${resumo.total_aulas}\n`;
+    texto += `TOTAL A RECEBER: R$ ${resumo.total_valor.toFixed(2)}\n`;
 
     try {
       await Share.share({
         message: texto,
-        title: relatorioData.relatorio.titulo,
+        title: `Relatorio ${instrutora.nome}`,
       });
     } catch (error) {
       Alert.alert('Erro', 'Falha ao compartilhar');
@@ -795,7 +1036,7 @@ export default function FinanceiroScreen({ navigation }) {
         <Text style={[styles.sectionTitle, { color: theme.text }]}>
           Evolucao Mensal
         </Text>
-        <BarChart data={dashboardData.graficos.mensal} height={150} theme={theme} />
+        <BarChart data={dashboardData.graficos.mensal} height={220} theme={theme} />
       </View>
     );
   };
@@ -810,9 +1051,26 @@ export default function FinanceiroScreen({ navigation }) {
 
     return (
       <View style={[styles.section, { backgroundColor: theme.card }]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          Pagamento por Instrutora
-        </Text>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            Pagamento por Instrutora
+          </Text>
+          <TouchableOpacity
+            style={[styles.recalcularBtn, { backgroundColor: theme.primary + '20' }]}
+            onPress={() => {
+              Alert.alert(
+                'Recalcular Valores',
+                'Deseja recalcular os valores de todas as aulas dadas? Isso atualizara os valores com base nos contratos atuais.',
+                [
+                  { text: 'Cancelar', style: 'cancel' },
+                  { text: 'Recalcular', onPress: recalcularValores },
+                ]
+              );
+            }}
+          >
+            <Text style={[styles.recalcularBtnText, { color: theme.primary }]}>Recalcular</Text>
+          </TouchableOpacity>
+        </View>
 
         {dashboardData.instrutoras.map((inst, index) => (
           <TouchableOpacity
@@ -1202,7 +1460,7 @@ export default function FinanceiroScreen({ navigation }) {
   );
 
   // ==========================================
-  // MODAL RELATORIO
+  // MODAL RELATORIO (NOVO COM PDF)
   // ==========================================
   const renderRelatorioModal = () => (
     <Modal
@@ -1231,13 +1489,25 @@ export default function FinanceiroScreen({ navigation }) {
             </View>
           ) : relatorioData ? (
             <ScrollView style={styles.relatorioScroll}>
-              {/* Cabecalho do Relatorio */}
+              {/* Cabecalho com Logo do Estudio */}
               <View style={[styles.relatorioHeader, { backgroundColor: theme.primary + '15' }]}>
+                {relatorioData.estudio?.logo_url ? (
+                  <Image
+                    source={{ uri: relatorioData.estudio.logo_url }}
+                    style={styles.relatorioLogo}
+                  />
+                ) : (
+                  <View style={[styles.relatorioLogoPlaceholder, { backgroundColor: theme.primary }]}>
+                    <Text style={styles.relatorioLogoText}>
+                      {relatorioData.estudio?.nome?.charAt(0) || 'S'}
+                    </Text>
+                  </View>
+                )}
                 <Text style={[styles.relatorioTitulo, { color: theme.primary }]}>
-                  {relatorioData.relatorio.titulo}
+                  {relatorioData.estudio?.nome || 'Estudio'}
                 </Text>
                 <Text style={[styles.relatorioSubtitulo, { color: theme.textSecondary }]}>
-                  Gerado em: {relatorioData.relatorio.gerado_em}
+                  {relatorioData.periodo?.mes_nome} {relatorioData.periodo?.ano}
                 </Text>
               </View>
 
@@ -1247,13 +1517,13 @@ export default function FinanceiroScreen({ navigation }) {
                   Instrutora
                 </Text>
                 <Text style={[styles.relatorioText, { color: theme.text }]}>
-                  {relatorioData.instrutora.nome}
+                  {relatorioData.instrutora?.nome}
                 </Text>
                 <Text style={[styles.relatorioText, { color: theme.textSecondary }]}>
-                  {relatorioData.instrutora.email}
+                  {relatorioData.instrutora?.email}
                 </Text>
                 <Text style={[styles.relatorioText, { color: STATUS_COLORS.ausencia_profissional }]}>
-                  Percentual: {relatorioData.instrutora.percentual_contrato}%
+                  Percentual: {relatorioData.instrutora?.percentual || 0}%
                 </Text>
               </View>
 
@@ -1264,26 +1534,10 @@ export default function FinanceiroScreen({ navigation }) {
                 </Text>
                 <View style={styles.relatorioResumoRow}>
                   <Text style={[styles.relatorioLabel, { color: theme.textSecondary }]}>
-                    Dias trabalhados:
-                  </Text>
-                  <Text style={[styles.relatorioValue, { color: theme.text }]}>
-                    {relatorioData.resumo.total_dias_trabalhados}
-                  </Text>
-                </View>
-                <View style={styles.relatorioResumoRow}>
-                  <Text style={[styles.relatorioLabel, { color: theme.textSecondary }]}>
                     Total de aulas:
                   </Text>
                   <Text style={[styles.relatorioValue, { color: theme.text }]}>
-                    {relatorioData.resumo.total_aulas}
-                  </Text>
-                </View>
-                <View style={styles.relatorioResumoRow}>
-                  <Text style={[styles.relatorioLabel, { color: theme.textSecondary }]}>
-                    Valor base total:
-                  </Text>
-                  <Text style={[styles.relatorioValue, { color: theme.text }]}>
-                    {formatMoney(relatorioData.resumo.valor_total_aulas)}
+                    {relatorioData.resumo?.total_aulas || 0}
                   </Text>
                 </View>
                 <View style={[styles.relatorioResumoRow, styles.relatorioTotalRow]}>
@@ -1291,72 +1545,87 @@ export default function FinanceiroScreen({ navigation }) {
                     TOTAL A RECEBER:
                   </Text>
                   <Text style={[styles.relatorioValueBold, { color: STATUS_COLORS.finalizada }]}>
-                    {formatMoney(relatorioData.resumo.valor_a_receber)}
+                    {formatMoney(relatorioData.resumo?.total_valor || 0)}
                   </Text>
                 </View>
               </View>
 
-              {/* Detalhamento por dia */}
-              <Text style={[styles.relatorioSectionTitle, { color: theme.text, marginTop: 16, marginHorizontal: 16 }]}>
-                Detalhamento por Dia
-              </Text>
-
-              {relatorioData.detalhamento.map((dia, diaIndex) => (
-                <View key={diaIndex} style={[styles.relatorioDia, { backgroundColor: theme.background }]}>
-                  <View style={styles.relatorioDiaHeader}>
-                    <Text style={[styles.relatorioDiaData, { color: theme.primary }]}>
-                      {dia.data_formatada}
-                    </Text>
-                    <Text style={[styles.relatorioDiaSemana, { color: theme.textSecondary }]}>
-                      {dia.dia_semana}
-                    </Text>
-                  </View>
-
-                  {dia.aulas.map((aula, aulaIndex) => (
-                    <View key={aulaIndex} style={[styles.relatorioAula, { borderBottomColor: theme.border }]}>
-                      <View style={styles.relatorioAulaRow}>
-                        <Text style={[styles.relatorioAulaHorario, { color: theme.text }]}>
-                          {aula.horario}
-                        </Text>
-                        <Text style={[styles.relatorioAulaAluno, { color: theme.text }]}>
-                          {aula.aluno}
-                        </Text>
-                      </View>
-                      <View style={styles.relatorioAulaRow}>
-                        <Text style={[styles.relatorioAulaPlano, { color: theme.textSecondary }]}>
-                          {aula.plano}
-                        </Text>
-                        <Text style={[styles.relatorioAulaValor, { color: STATUS_COLORS.finalizada }]}>
-                          R$ {aula.valor_instrutora.toFixed(2)}
-                        </Text>
-                      </View>
-                    </View>
-                  ))}
-
-                  <View style={styles.relatorioDiaTotal}>
-                    <Text style={[styles.relatorioDiaTotalLabel, { color: theme.textSecondary }]}>
-                      Subtotal do dia:
-                    </Text>
-                    <Text style={[styles.relatorioDiaTotalValor, { color: theme.text }]}>
-                      R$ {dia.total_instrutora.toFixed(2)}
-                    </Text>
-                  </View>
-                </View>
-              ))}
-
-              {/* Botao Compartilhar */}
-              <TouchableOpacity
-                style={[styles.compartilharButton, { backgroundColor: STATUS_COLORS.ausencia_justificada }]}
-                onPress={compartilharRelatorio}
-              >
-                <Text style={styles.compartilharButtonText}>
-                  Compartilhar Relatorio
+              {/* Tabela de Aulas (estilo planilha) */}
+              <View style={[styles.relatorioSection, { backgroundColor: theme.background }]}>
+                <Text style={[styles.relatorioSectionTitle, { color: theme.text }]}>
+                  Detalhamento das Aulas
                 </Text>
-              </TouchableOpacity>
+
+                {/* Header da tabela */}
+                <View style={[styles.tabelaHeader, { backgroundColor: theme.primary }]}>
+                  <Text style={[styles.tabelaHeaderText, { flex: 1.5 }]}>Data</Text>
+                  <Text style={[styles.tabelaHeaderText, { flex: 2 }]}>Horario</Text>
+                  <Text style={[styles.tabelaHeaderText, { flex: 3 }]}>Aluno</Text>
+                  <Text style={[styles.tabelaHeaderText, { flex: 1.5 }]}>Valor</Text>
+                </View>
+
+                {/* Linhas da tabela */}
+                {relatorioData.aulas?.map((aula, index) => (
+                  <View
+                    key={index}
+                    style={[
+                      styles.tabelaRow,
+                      {
+                        backgroundColor: index % 2 === 0 ? theme.card : theme.background,
+                        borderBottomColor: theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.tabelaCell, { flex: 1.5, color: theme.text }]}>
+                      {aula.data}
+                    </Text>
+                    <Text style={[styles.tabelaCell, { flex: 2, color: theme.textSecondary }]}>
+                      {aula.horario}
+                    </Text>
+                    <Text style={[styles.tabelaCell, { flex: 3, color: theme.text }]} numberOfLines={1}>
+                      {aula.aluno}
+                    </Text>
+                    <Text style={[styles.tabelaCell, { flex: 1.5, color: STATUS_COLORS.finalizada, fontWeight: 'bold' }]}>
+                      R$ {aula.valor_instrutora?.toFixed(2)}
+                    </Text>
+                  </View>
+                ))}
+
+                {/* Total */}
+                <View style={[styles.tabelaTotal, { backgroundColor: theme.primary }]}>
+                  <Text style={[styles.tabelaTotalLabel, { flex: 6.5 }]}>TOTAL:</Text>
+                  <Text style={[styles.tabelaTotalValue, { flex: 1.5 }]}>
+                    R$ {relatorioData.resumo?.total_valor?.toFixed(2)}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Botoes de Compartilhamento */}
+              <View style={styles.compartilharButtonsContainer}>
+                <TouchableOpacity
+                  style={[styles.compartilharButtonHalf, { backgroundColor: STATUS_COLORS.ausencia_justificada }]}
+                  onPress={compartilharRelatorio}
+                >
+                  <Text style={styles.compartilharButtonText}>Enviar PDF</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.compartilharButtonHalf, { backgroundColor: theme.primary }]}
+                  onPress={compartilharTexto}
+                >
+                  <Text style={styles.compartilharButtonText}>Enviar Texto</Text>
+                </TouchableOpacity>
+              </View>
 
               <View style={{ height: 40 }} />
             </ScrollView>
-          ) : null}
+          ) : (
+            <View style={styles.loadingContainer}>
+              <Text style={[styles.loadingText, { color: theme.textSecondary }]}>
+                Nenhum dado encontrado
+              </Text>
+            </View>
+          )}
         </View>
       </View>
     </Modal>
@@ -1406,6 +1675,9 @@ export default function FinanceiroScreen({ navigation }) {
 
         <View style={{ height: 100 }} />
       </ScrollView>
+
+      {/* Footer Navigation */}
+      <BottomTabBar activeTab="financeiro" />
 
       {renderFiltroModal()}
       {renderPercentualModal()}
@@ -1577,6 +1849,24 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
 
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+
+  recalcularBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+
+  recalcularBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+
   // Status Aulas - Novo Design Horizontal
   statusScrollContent: {
     paddingRight: 8,
@@ -1716,17 +2006,78 @@ const styles = StyleSheet.create({
     borderRadius: 7,
   },
 
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+
+  legendDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    marginRight: 6,
+  },
+
+  legendText: {
+    fontSize: 12,
+  },
+
   // Bar Chart
   barChartContainer: {
     width: '100%',
   },
 
+  barChartScrollContent: {
+    paddingHorizontal: 8,
+  },
+
+  barChartLegend: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginBottom: 20,
+    gap: 20,
+  },
+
   barChartBars: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    justifyContent: 'space-around',
+    justifyContent: 'flex-start',
     height: '100%',
     paddingBottom: 20,
+  },
+
+  barGroupItem: {
+    alignItems: 'center',
+    marginHorizontal: 4,
+  },
+
+  barValuesRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginBottom: 4,
+    gap: 8,
+  },
+
+  barValueSmall: {
+    fontSize: 9,
+    fontWeight: '600',
+  },
+
+  barPairContainer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+
+  barWithValue: {
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+
+  barValueTop: {
+    fontSize: 8,
+    fontWeight: '600',
+    marginBottom: 2,
   },
 
   barItem: {
@@ -1744,8 +2095,9 @@ const styles = StyleSheet.create({
   },
 
   barLabel: {
-    fontSize: 10,
-    marginTop: 4,
+    fontSize: 11,
+    marginTop: 6,
+    fontWeight: '600',
   },
 
   emptyChart: {
@@ -2198,5 +2550,94 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 16,
     fontWeight: 'bold',
+  },
+
+  // Novos estilos para relatorio com tabela
+  relatorioLogo: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    marginBottom: 10,
+  },
+
+  relatorioLogoPlaceholder: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
+
+  relatorioLogoText: {
+    fontSize: 32,
+    fontWeight: 'bold',
+    color: '#fff',
+  },
+
+  // Estilos de tabela (estilo planilha)
+  tabelaHeader: {
+    flexDirection: 'row',
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    marginBottom: 4,
+  },
+
+  tabelaHeaderText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: 'bold',
+    textAlign: 'center',
+  },
+
+  tabelaRow: {
+    flexDirection: 'row',
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+  },
+
+  tabelaCell: {
+    fontSize: 11,
+    textAlign: 'center',
+  },
+
+  tabelaTotal: {
+    flexDirection: 'row',
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    marginTop: 4,
+  },
+
+  tabelaTotalLabel: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: 'bold',
+    textAlign: 'right',
+    paddingRight: 10,
+  },
+
+  tabelaTotalValue: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: 'bold',
+    textAlign: 'center',
+  },
+
+  // Botoes de compartilhamento
+  compartilharButtonsContainer: {
+    flexDirection: 'row',
+    marginHorizontal: 16,
+    marginTop: 16,
+    gap: 12,
+  },
+
+  compartilharButtonHalf: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
   },
 });

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "802863944886",
+    "project_id": "pilates-f3d63",
+    "storage_bucket": "pilates-f3d63.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:802863944886:android:4e55691ab13c692166c217",
+        "android_client_info": {
+          "package_name": "com.benjamim.seupilates"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAcISHxhv1UjpZVqGd_F07fF-6bik3C6dA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

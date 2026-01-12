@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   StyleSheet,
   View,
@@ -17,93 +17,33 @@ import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
 
+// Importar componentes e utilitarios otimizados
+import {
+  AlunoCard,
+  AlunoModal,
+  useAgendaCache,
+  DIAS_SEMANA,
+  DIAS_SEMANA_COMPLETO,
+  MESES,
+  BACKEND_DIA_MAP,
+  MENSAGENS_STATUS,
+  CACHE_KEYS,
+} from '../components/Agenda';
+import {
+  isFeriado,
+  isToday,
+  formatTime,
+  formatDateForAPI,
+  getStatusColor,
+  getSiglaStatus,
+  getDaysInMonth,
+  getWeekDays,
+} from '../components/Agenda/utils';
+import BottomTabBar from '../components/BottomTabBar';
+import { fetchList, fetchDetail, apiGet, apiPost } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
+
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
-// Constantes
-const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab'];
-const DIAS_SEMANA_COMPLETO = ['Domingo', 'Segunda', 'Terca', 'Quarta', 'Quinta', 'Sexta', 'Sabado'];
-const MESES = [
-  'Janeiro', 'Fevereiro', 'Marco', 'Abril', 'Maio', 'Junho',
-  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
-];
-
-// Funcao para calcular a Pascoa (algoritmo de Meeus/Jones/Butcher)
-const calcularPascoa = (ano) => {
-  const a = ano % 19;
-  const b = Math.floor(ano / 100);
-  const c = ano % 100;
-  const d = Math.floor(b / 4);
-  const e = b % 4;
-  const f = Math.floor((b + 8) / 25);
-  const g = Math.floor((b - f + 1) / 3);
-  const h = (19 * a + b - d - g + 15) % 30;
-  const i = Math.floor(c / 4);
-  const k = c % 4;
-  const l = (32 + 2 * e + 2 * i - h - k) % 7;
-  const m = Math.floor((a + 11 * h + 22 * l) / 451);
-  const mes = Math.floor((h + l - 7 * m + 114) / 31);
-  const dia = ((h + l - 7 * m + 114) % 31) + 1;
-  return new Date(ano, mes - 1, dia);
-};
-
-// Funcao para obter feriados de um ano (Nacionais + BA + Feira de Santana)
-const getFeriados = (ano) => {
-  const pascoa = calcularPascoa(ano);
-
-  // Funcao auxiliar para adicionar dias a uma data
-  const addDays = (date, days) => {
-    const result = new Date(date);
-    result.setDate(result.getDate() + days);
-    return result;
-  };
-
-  // Feriados moveis baseados na Pascoa
-  const carnaval = addDays(pascoa, -47);
-  const sextaSanta = addDays(pascoa, -2);
-  const corpusChristi = addDays(pascoa, 60);
-
-  return [
-    // Feriados Nacionais
-    { data: new Date(ano, 0, 1), nome: 'Confraternizacao Universal' },
-    { data: carnaval, nome: 'Carnaval' },
-    { data: addDays(carnaval, 1), nome: 'Carnaval' },
-    { data: sextaSanta, nome: 'Sexta-feira Santa' },
-    { data: new Date(ano, 3, 21), nome: 'Tiradentes' },
-    { data: new Date(ano, 4, 1), nome: 'Dia do Trabalhador' },
-    { data: corpusChristi, nome: 'Corpus Christi' },
-    { data: new Date(ano, 8, 7), nome: 'Independencia do Brasil' },
-    { data: new Date(ano, 9, 12), nome: 'Nossa Senhora Aparecida' },
-    { data: new Date(ano, 10, 2), nome: 'Finados' },
-    { data: new Date(ano, 10, 15), nome: 'Proclamacao da Republica' },
-    { data: new Date(ano, 11, 25), nome: 'Natal' },
-    // Feriado Estadual - Bahia
-    { data: new Date(ano, 6, 2), nome: 'Independencia da Bahia' },
-    // Feriado Municipal - Feira de Santana
-    { data: new Date(ano, 8, 18), nome: 'Aniversario de Feira de Santana' },
-  ];
-};
-
-// Verifica se uma data e feriado
-const isFeriado = (date) => {
-  const ano = date.getFullYear();
-  const feriados = getFeriados(ano);
-  return feriados.find(f =>
-    f.data.getDate() === date.getDate() &&
-    f.data.getMonth() === date.getMonth() &&
-    f.data.getFullYear() === date.getFullYear()
-  );
-};
-
-// Mapeamento de dia da semana do backend para JS
-const BACKEND_DIA_MAP = {
-  0: 1, // Segunda -> Monday (1)
-  1: 2, // Terca -> Tuesday (2)
-  2: 3, // Quarta -> Wednesday (3)
-  3: 4, // Quinta -> Thursday (4)
-  4: 5, // Sexta -> Friday (5)
-  5: 6, // Sabado -> Saturday (6)
-  6: 0, // Domingo -> Sunday (0)
-};
 
 export default function AgendaInstrutoras({ navigation }) {
   const { isDarkMode, toggleTheme, theme: baseTheme } = useTheme();
@@ -125,6 +65,9 @@ export default function AgendaInstrutoras({ navigation }) {
   const [selectedAluno, setSelectedAluno] = useState(null);
   const [statusAula, setStatusAula] = useState('aguardando'); // Status atual da aula
   const [salvandoStatus, setSalvandoStatus] = useState(false);
+  const [podeEditarStatus, setPodeEditarStatus] = useState(true); // Se pode editar o status
+  const [carregandoStatus, setCarregandoStatus] = useState(false); // Loading ao buscar status
+  const [userTipo, setUserTipo] = useState(null); // 'estudio', 'instrutora', 'aluno'
 
   // Estados de navegacao temporal
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -142,7 +85,8 @@ export default function AgendaInstrutoras({ navigation }) {
     teal: isDarkMode ? '#64d2ff' : '#5ac8fa',
   };
 
-  const API_URL = 'http://192.168.1.114:8000/api';
+  // Hook de cache para otimizar requests
+  const { setCache, getCache, clearCache, updateAulaStatusCache, getAulaStatusCache } = useAgendaCache();
 
   useEffect(() => {
     loadInitialData();
@@ -160,9 +104,24 @@ export default function AgendaInstrutoras({ navigation }) {
 
   const loadInitialData = async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
       const userData = await AsyncStorage.getItem('@userData');
       const user = userData ? JSON.parse(userData) : null;
+
+      // Salvar tipo de usuario
+      setUserTipo(user?.tipo || null);
+
+      // Se for aluno, carregar agenda do aluno
+      if (user?.tipo === 'aluno') {
+        // Para alunos, não mostra a agenda completa - apenas suas próprias aulas
+        // Carregar matriculas do aluno
+        const matriculasResult = await fetchList(`${API_ENDPOINTS.MATRICULAS_PLANO.BASE}ativas/`);
+
+        if (matriculasResult.success) {
+          setMatriculasPlano(matriculasResult.data);
+        }
+        setLoading(false);
+        return;
+      }
 
       // Se for instrutora, carregar apenas a propria agenda
       if (user?.tipo === 'instrutora') {
@@ -176,49 +135,31 @@ export default function AgendaInstrutoras({ navigation }) {
         await loadAgendaInstrutora(user.user_id);
       } else {
         // Se for estudio, carregar lista de instrutoras
-        const response = await fetch(`${API_URL}/instrutoras/`, {
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        });
+        const result = await fetchList(API_ENDPOINTS.INSTRUTORAS.BASE);
 
-        if (response.ok) {
-          const data = await response.json();
-          setInstrutoras(data);
+        if (result.success) {
+          setInstrutoras(result.data);
 
           // Selecionar primeira instrutora por padrao
-          if (data.length > 0) {
-            setSelectedInstrutora(data[0]);
+          if (result.data.length > 0) {
+            setSelectedInstrutora(result.data[0]);
           }
         }
       }
 
       // Carregar matriculas para ter info dos planos
-      const matriculasRes = await fetch(`${API_URL}/matriculas_plano/ativas/`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const matriculasResult = await fetchList(`${API_ENDPOINTS.MATRICULAS_PLANO.BASE}ativas/`);
 
-      if (matriculasRes.ok) {
-        const matriculasData = await matriculasRes.json();
-        setMatriculasPlano(matriculasData);
+      if (matriculasResult.success) {
+        setMatriculasPlano(matriculasResult.data);
       }
 
       // Carregar dias de funcionamento do estudio
-      const diasRes = await fetch(`${API_URL}/dias/`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const diasResult = await fetchList(API_ENDPOINTS.DIAS.BASE);
 
-      if (diasRes.ok) {
-        const diasData = await diasRes.json();
+      if (diasResult.success) {
         // Filtrar apenas os dias ativos
-        const diasAtivos = diasData.filter(d => d.ativo).map(d => d.dia_semana);
+        const diasAtivos = diasResult.data.filter(d => d.ativo).map(d => d.dia_semana);
         setDiasEstudio(diasAtivos);
       }
 
@@ -233,18 +174,10 @@ export default function AgendaInstrutoras({ navigation }) {
 
   const loadAgendaInstrutora = async (instrutoraId) => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
+      const result = await fetchList(`${API_ENDPOINTS.INSTRUTORAS.DETAIL(instrutoraId)}agenda_completa/`);
 
-      const response = await fetch(`${API_URL}/instrutoras/${instrutoraId}/agenda_completa/`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setAgendaData(data);
+      if (result.success) {
+        setAgendaData(result.data);
       }
     } catch (error) {
       console.error('Erro ao carregar agenda:', error);
@@ -269,7 +202,64 @@ export default function AgendaInstrutoras({ navigation }) {
     return matriculasPlano.find(m => m.aluno === alunoId);
   };
 
+  // Funcao para consultar status atual da aula
+  // Aceita uma data opcional para quando chamado da view semanal
+  // OTIMIZADO: Primeiro verifica cache local antes de fazer request
+  const consultarStatusAula = async (aluno, horario, dataOverride = null) => {
+    setCarregandoStatus(true);
+    try {
+      const matriculaPlano = getMatriculaPlanoAluno(aluno.id);
+
+      if (!matriculaPlano || !selectedInstrutora) {
+        setStatusAula('aguardando');
+        setPodeEditarStatus(true);
+        return;
+      }
+
+      // Usar dataOverride se fornecida, senao usar selectedDay
+      const dataParaUsar = dataOverride || selectedDay;
+      const dataAula = formatDateForAPI(dataParaUsar);
+
+      // OTIMIZACAO: Verificar cache primeiro
+      const cachedStatus = await getAulaStatusCache(matriculaPlano.id, dataAula, horario.inicio);
+      if (cachedStatus) {
+        setStatusAula(cachedStatus.status);
+        setPodeEditarStatus(cachedStatus.pode_editar);
+        setCarregandoStatus(false);
+        return;
+      }
+
+      // Se nao tem cache, buscar do servidor
+      const params = {
+        matricula_plano: matriculaPlano.id,
+        instrutora: selectedInstrutora.id,
+        data_aula: dataAula,
+        horario_inicio: horario.inicio,
+      };
+
+      const result = await fetchList(`${API_ENDPOINTS.AULAS.BASE}consultar_status/`, params);
+
+      if (result.success) {
+        setStatusAula(result.data.status);
+        setPodeEditarStatus(result.data.pode_editar);
+
+        // Salvar no cache para proximas consultas
+        await updateAulaStatusCache(matriculaPlano.id, dataAula, horario.inicio, result.data.status);
+      } else {
+        setStatusAula('aguardando');
+        setPodeEditarStatus(true);
+      }
+    } catch (error) {
+      console.error('Erro ao consultar status:', error);
+      setStatusAula('aguardando');
+      setPodeEditarStatus(true);
+    } finally {
+      setCarregandoStatus(false);
+    }
+  };
+
   // Funcao para atualizar status da aula
+  // OTIMIZADO: Usa retorno do POST e atualiza cache local (sem GET adicional)
   const atualizarStatusAula = async (status) => {
     if (!selectedAluno || !selectedAluno.horario) {
       Alert.alert('Erro', 'Dados do aluno ou horario nao encontrados');
@@ -279,7 +269,6 @@ export default function AgendaInstrutoras({ navigation }) {
     setSalvandoStatus(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
       const matriculaPlano = getMatriculaPlanoAluno(selectedAluno.id);
 
       if (!matriculaPlano) {
@@ -288,43 +277,36 @@ export default function AgendaInstrutoras({ navigation }) {
         return;
       }
 
-      // Formatar data atual
-      const hoje = new Date();
-      const dataAula = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
+      // Formatar data do dia selecionado no calendario
+      const dataAula = formatDateForAPI(selectedDay);
 
-      const response = await fetch(`${API_URL}/aulas_ministradas/registrar_aula/`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          matricula_plano: matriculaPlano.id,
-          atribuicao: selectedAluno.horario.atribuicao_id,
-          data_aula: dataAula,
-          horario_inicio: selectedAluno.horario.inicio,
-          horario_fim: selectedAluno.horario.fim,
-          status: status,
-        }),
+      const result = await apiPost(`${API_ENDPOINTS.AULAS.BASE}registrar_aula/`, {
+        matricula_plano: matriculaPlano.id,
+        atribuicao: selectedAluno.horario.atribuicao_id,
+        data_aula: dataAula,
+        horario_inicio: selectedAluno.horario.inicio,
+        horario_fim: selectedAluno.horario.fim,
+        status: status,
       });
 
-      if (response.ok) {
-        const data = await response.json();
+      if (result.success) {
+        // OTIMIZACAO: O POST ja retorna os dados atualizados
+        // Atualizar estado local imediatamente
         setStatusAula(status);
+        setPodeEditarStatus(status === 'aguardando');
+
+        // OTIMIZACAO: Atualizar cache local para evitar GET futuro
+        await updateAulaStatusCache(
+          matriculaPlano.id,
+          dataAula,
+          selectedAluno.horario.inicio,
+          status
+        );
 
         // Mostrar mensagem de sucesso
-        const mensagens = {
-          aguardando: 'Status alterado para Aguardando',
-          finalizada: 'Aula finalizada com sucesso! Valor registrado.',
-          nao_compareceu: 'Aluno marcado como nao compareceu. Aula contabilizada.',
-          ausencia_justificada: 'Ausencia justificada registrada. Reposicao permitida.',
-          ausencia_profissional: 'Ausencia do profissional registrada. Reposicao permitida.',
-        };
-
-        Alert.alert('Sucesso', mensagens[status] || 'Status atualizado');
+        Alert.alert('Sucesso', MENSAGENS_STATUS[status] || 'Status atualizado');
       } else {
-        const errorData = await response.json();
-        Alert.alert('Erro', errorData.error || 'Erro ao atualizar status');
+        Alert.alert('Erro', result.error || 'Erro ao atualizar status');
       }
     } catch (error) {
       console.error('Erro ao atualizar status:', error);
@@ -334,29 +316,8 @@ export default function AgendaInstrutoras({ navigation }) {
     }
   };
 
-  // Funcao para obter cor do status
-  const getStatusColor = (status) => {
-    const cores = {
-      aguardando: theme.warning,
-      finalizada: theme.success,
-      nao_compareceu: theme.danger,
-      ausencia_justificada: theme.info,
-      ausencia_profissional: theme.purple,
-    };
-    return cores[status] || theme.textSecondary;
-  };
-
-  // Funcao para obter sigla do status
-  const getSiglaStatus = (status) => {
-    const siglas = {
-      aguardando: 'A',
-      finalizada: 'F',
-      nao_compareceu: 'N',
-      ausencia_justificada: 'AJ',
-      ausencia_profissional: 'AP',
-    };
-    return siglas[status] || 'A';
-  };
+  // NOTA: getStatusColor e getSiglaStatus agora sao importados de ../components/Agenda/utils
+  // Usar como: getStatusColor(status, theme) e getSiglaStatus(status)
 
   const getDaysInMonth = (date) => {
     const year = date.getFullYear();
@@ -555,8 +516,11 @@ export default function AgendaInstrutoras({ navigation }) {
         style={[styles.alunoCard, { backgroundColor: theme.card }]}
         onPress={() => {
           setSelectedAluno({ ...aluno, horario, planoNome });
-          setStatusAula('aguardando'); // Resetar status ao abrir modal
           setShowAlunoModal(true);
+          // Consultar status real da aula
+          if (horario) {
+            consultarStatusAula(aluno, horario);
+          }
         }}
         activeOpacity={0.7}
       >
@@ -608,7 +572,7 @@ export default function AgendaInstrutoras({ navigation }) {
             style={[styles.navButton, { backgroundColor: theme.card }]}
             onPress={() => navigateMonth(-1)}
           >
-            <Text style={[styles.navButtonText, { color: theme.text }]}>{'<'}</Text>
+            <Text style={[styles.navButtonText, { color: theme.text }]}>{'‹'}</Text>
           </TouchableOpacity>
 
           <Text style={[styles.navigationTitle, { color: theme.text }]}>
@@ -619,7 +583,7 @@ export default function AgendaInstrutoras({ navigation }) {
             style={[styles.navButton, { backgroundColor: theme.card }]}
             onPress={() => navigateMonth(1)}
           >
-            <Text style={[styles.navButtonText, { color: theme.text }]}>{'>'}</Text>
+            <Text style={[styles.navButtonText, { color: theme.text }]}>{'›'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -722,7 +686,7 @@ export default function AgendaInstrutoras({ navigation }) {
             style={[styles.navButton, { backgroundColor: theme.card }]}
             onPress={() => navigateWeek(-1)}
           >
-            <Text style={[styles.navButtonText, { color: theme.text }]}>{'<'}</Text>
+            <Text style={[styles.navButtonText, { color: theme.text }]}>{'‹'}</Text>
           </TouchableOpacity>
 
           <Text style={[styles.navigationTitle, { color: theme.text }]}>
@@ -733,7 +697,7 @@ export default function AgendaInstrutoras({ navigation }) {
             style={[styles.navButton, { backgroundColor: theme.card }]}
             onPress={() => navigateWeek(1)}
           >
-            <Text style={[styles.navButtonText, { color: theme.text }]}>{'>'}</Text>
+            <Text style={[styles.navButtonText, { color: theme.text }]}>{'›'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -882,9 +846,12 @@ export default function AgendaInstrutoras({ navigation }) {
                             key={alunoIndex}
                             style={styles.weekAlunoItem}
                             onPress={() => {
+                              // IMPORTANTE: Atualizar selectedDay para a data desta coluna!
+                              setSelectedDay(date);
                               setSelectedAluno({ ...aluno, horario, planoNome: getPlanoAluno(aluno.id) });
-                              setStatusAula('aguardando'); // Resetar status ao abrir modal
                               setShowAlunoModal(true);
+                              // Consultar status real da aula - usar a data correta
+                              setTimeout(() => consultarStatusAula(aluno, horario, date), 100);
                             }}
                           >
                             {aluno.foto_perfil_url ? (
@@ -948,7 +915,7 @@ export default function AgendaInstrutoras({ navigation }) {
             style={[styles.navButton, { backgroundColor: theme.card }]}
             onPress={() => navigateDay(-1)}
           >
-            <Text style={[styles.navButtonText, { color: theme.text }]}>{'<'}</Text>
+            <Text style={[styles.navButtonText, { color: theme.text }]}>{'‹'}</Text>
           </TouchableOpacity>
 
           <View style={styles.dayTitleContainer}>
@@ -975,7 +942,7 @@ export default function AgendaInstrutoras({ navigation }) {
             style={[styles.navButton, { backgroundColor: theme.card }]}
             onPress={() => navigateDay(1)}
           >
-            <Text style={[styles.navButtonText, { color: theme.text }]}>{'>'}</Text>
+            <Text style={[styles.navButtonText, { color: theme.text }]}>{'›'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -1162,7 +1129,7 @@ export default function AgendaInstrutoras({ navigation }) {
               onPress={() => setShowInstrutoraModal(false)}
               style={styles.modalCloseButton}
             >
-              <Text style={[styles.modalCloseText, { color: theme.textSecondary }]}>X</Text>
+              <Text style={[styles.modalCloseText, { color: theme.textSecondary }]}>‹</Text>
             </TouchableOpacity>
           </View>
 
@@ -1240,7 +1207,7 @@ export default function AgendaInstrutoras({ navigation }) {
               onPress={() => setShowAlunoModal(false)}
               style={styles.modalCloseButton}
             >
-              <Text style={[styles.modalCloseText, { color: theme.textSecondary }]}>X</Text>
+              <Text style={[styles.modalCloseText, { color: theme.textSecondary }]}>‹</Text>
             </TouchableOpacity>
           </View>
 
@@ -1312,148 +1279,261 @@ export default function AgendaInstrutoras({ navigation }) {
                 {/* Status da Aula */}
                 <View style={styles.statusSection}>
                   <Text style={[styles.statusSectionTitle, { color: theme.text }]}>
-                    Status da Aula
+                    {userTipo === 'aluno' ? 'Confirmar Presenca' : 'Status da Aula'}
                   </Text>
                   <Text style={[styles.statusSectionSubtitle, { color: theme.textSecondary }]}>
-                    Selecione o status para registrar a presenca
+                    {!podeEditarStatus
+                      ? `Status ja registrado: ${statusAula === 'finalizada' ? 'Aula realizada' : statusAula === 'nao_compareceu' ? 'Falta registrada' : statusAula === 'ausencia_justificada' ? 'Falta justificada' : statusAula === 'ausencia_profissional' ? 'Ausencia do prof.' : statusAula}`
+                      : userTipo === 'aluno'
+                        ? 'Confirme sua presenca ou justifique falta'
+                        : 'Selecione o status para registrar a presenca'
+                    }
                   </Text>
 
-                  <View style={styles.statusButtonsContainer}>
-                    {/* Aguardando */}
-                    <TouchableOpacity
-                      style={[
-                        styles.statusButton,
-                        { backgroundColor: statusAula === 'aguardando' ? theme.warning : theme.warning + '20' },
-                      ]}
-                      onPress={() => atualizarStatusAula('aguardando')}
-                      disabled={salvandoStatus}
-                    >
-                      <Text style={[
-                        styles.statusButtonSigla,
-                        { color: statusAula === 'aguardando' ? '#fff' : theme.warning },
-                      ]}>
-                        A
+                  {carregandoStatus ? (
+                    <View style={styles.statusLoadingContainer}>
+                      <ActivityIndicator size="small" color={theme.primary} />
+                      <Text style={[styles.statusLoadingText, { color: theme.textSecondary }]}>
+                        Carregando status...
                       </Text>
-                      <Text style={[
-                        styles.statusButtonLabel,
-                        { color: statusAula === 'aguardando' ? '#fff' : theme.warning },
-                      ]}>
-                        Aguardando
-                      </Text>
-                    </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <View style={styles.statusButtonsContainer}>
+                      {/* Para ALUNOS: mostrar apenas opcoes simplificadas */}
+                      {userTipo === 'aluno' ? (
+                        <>
+                          {/* Confirmar Presenca (= Finalizada) */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              styles.statusButtonLarge,
+                              { backgroundColor: statusAula === 'finalizada' ? theme.success : theme.success + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('finalizada')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                            ]}>
+                              ✓
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                            ]}>
+                              Confirmar Presenca
+                            </Text>
+                          </TouchableOpacity>
 
-                    {/* Finalizada */}
-                    <TouchableOpacity
-                      style={[
-                        styles.statusButton,
-                        { backgroundColor: statusAula === 'finalizada' ? theme.success : theme.success + '20' },
-                      ]}
-                      onPress={() => atualizarStatusAula('finalizada')}
-                      disabled={salvandoStatus}
-                    >
-                      <Text style={[
-                        styles.statusButtonSigla,
-                        { color: statusAula === 'finalizada' ? '#fff' : theme.success },
-                      ]}>
-                        F
-                      </Text>
-                      <Text style={[
-                        styles.statusButtonLabel,
-                        { color: statusAula === 'finalizada' ? '#fff' : theme.success },
-                      ]}>
-                        Finalizada
-                      </Text>
-                    </TouchableOpacity>
+                          {/* Justificar Falta */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              styles.statusButtonLarge,
+                              { backgroundColor: statusAula === 'ausencia_justificada' ? theme.info : theme.info + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('ausencia_justificada')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
+                            ]}>
+                              !
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
+                            ]}>
+                              Justificar Falta
+                            </Text>
+                          </TouchableOpacity>
 
-                    {/* Nao Compareceu */}
-                    <TouchableOpacity
-                      style={[
-                        styles.statusButton,
-                        { backgroundColor: statusAula === 'nao_compareceu' ? theme.danger : theme.danger + '20' },
-                      ]}
-                      onPress={() => atualizarStatusAula('nao_compareceu')}
-                      disabled={salvandoStatus}
-                    >
-                      <Text style={[
-                        styles.statusButtonSigla,
-                        { color: statusAula === 'nao_compareceu' ? '#fff' : theme.danger },
-                      ]}>
-                        N
-                      </Text>
-                      <Text style={[
-                        styles.statusButtonLabel,
-                        { color: statusAula === 'nao_compareceu' ? '#fff' : theme.danger },
-                      ]}>
-                        Faltou
-                      </Text>
-                    </TouchableOpacity>
+                          {/* Ausencia do Professor */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              styles.statusButtonLarge,
+                              { backgroundColor: statusAula === 'ausencia_profissional' ? theme.purple : theme.purple + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('ausencia_profissional')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
+                            ]}>
+                              X
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
+                            ]}>
+                              Ausencia do Prof.
+                            </Text>
+                          </TouchableOpacity>
+                        </>
+                      ) : (
+                        <>
+                          {/* Para INSTRUTORAS e ESTUDIO: mostrar todas as opcoes */}
+                          {/* Aguardando */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              { backgroundColor: statusAula === 'aguardando' ? theme.warning : theme.warning + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('aguardando')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'aguardando' ? '#fff' : theme.warning },
+                            ]}>
+                              A
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'aguardando' ? '#fff' : theme.warning },
+                            ]}>
+                              Aguardando
+                            </Text>
+                          </TouchableOpacity>
 
-                    {/* Ausencia Justificada */}
-                    <TouchableOpacity
-                      style={[
-                        styles.statusButton,
-                        { backgroundColor: statusAula === 'ausencia_justificada' ? theme.info : theme.info + '20' },
-                      ]}
-                      onPress={() => atualizarStatusAula('ausencia_justificada')}
-                      disabled={salvandoStatus}
-                    >
-                      <Text style={[
-                        styles.statusButtonSigla,
-                        { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
-                      ]}>
-                        AJ
-                      </Text>
-                      <Text style={[
-                        styles.statusButtonLabel,
-                        { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
-                      ]}>
-                        Justificada
-                      </Text>
-                    </TouchableOpacity>
+                          {/* Finalizada */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              { backgroundColor: statusAula === 'finalizada' ? theme.success : theme.success + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('finalizada')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                            ]}>
+                              F
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                            ]}>
+                              Finalizada
+                            </Text>
+                          </TouchableOpacity>
 
-                    {/* Ausencia do Profissional */}
-                    <TouchableOpacity
-                      style={[
-                        styles.statusButton,
-                        { backgroundColor: statusAula === 'ausencia_profissional' ? theme.purple : theme.purple + '20' },
-                      ]}
-                      onPress={() => atualizarStatusAula('ausencia_profissional')}
-                      disabled={salvandoStatus}
-                    >
-                      <Text style={[
-                        styles.statusButtonSigla,
-                        { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
-                      ]}>
-                        AP
-                      </Text>
-                      <Text style={[
-                        styles.statusButtonLabel,
-                        { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
-                      ]}>
-                        Aus. Prof.
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                          {/* Nao Compareceu */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              { backgroundColor: statusAula === 'nao_compareceu' ? theme.danger : theme.danger + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('nao_compareceu')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'nao_compareceu' ? '#fff' : theme.danger },
+                            ]}>
+                              N
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'nao_compareceu' ? '#fff' : theme.danger },
+                            ]}>
+                              Faltou
+                            </Text>
+                          </TouchableOpacity>
 
-                  {/* Legenda */}
-                  <View style={[styles.statusLegenda, { backgroundColor: theme.background }]}>
-                    <Text style={[styles.statusLegendaTitle, { color: theme.text }]}>Legenda:</Text>
-                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
-                      A = Aguardando chegar (padrao)
-                    </Text>
-                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
-                      F = Finalizada (aula dada, valor registrado)
-                    </Text>
-                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
-                      N = Nao compareceu (aula contabilizada)
-                    </Text>
-                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
-                      AJ = Ausencia justificada (permite reposicao)
-                    </Text>
-                    <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
-                      AP = Ausencia do profissional (permite reposicao)
-                    </Text>
-                  </View>
+                          {/* Ausencia Justificada */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              { backgroundColor: statusAula === 'ausencia_justificada' ? theme.info : theme.info + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('ausencia_justificada')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
+                            ]}>
+                              AJ
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'ausencia_justificada' ? '#fff' : theme.info },
+                            ]}>
+                              Justificada
+                            </Text>
+                          </TouchableOpacity>
+
+                          {/* Ausencia do Profissional */}
+                          <TouchableOpacity
+                            style={[
+                              styles.statusButton,
+                              { backgroundColor: statusAula === 'ausencia_profissional' ? theme.purple : theme.purple + '20' },
+                              !podeEditarStatus && styles.statusButtonDisabled,
+                            ]}
+                            onPress={() => atualizarStatusAula('ausencia_profissional')}
+                            disabled={salvandoStatus || !podeEditarStatus}
+                          >
+                            <Text style={[
+                              styles.statusButtonSigla,
+                              { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
+                            ]}>
+                              AP
+                            </Text>
+                            <Text style={[
+                              styles.statusButtonLabel,
+                              { color: statusAula === 'ausencia_profissional' ? '#fff' : theme.purple },
+                            ]}>
+                              Aus. Prof.
+                            </Text>
+                          </TouchableOpacity>
+                        </>
+                      )}
+                    </View>
+                  )}
+
+                  {/* Aviso quando nao pode editar */}
+                  {!podeEditarStatus && !carregandoStatus && (
+                    <View style={[styles.statusAvisoContainer, { backgroundColor: theme.warning + '20' }]}>
+                      <Text style={[styles.statusAvisoText, { color: theme.warning }]}>
+                        Esta aula ja foi registrada e nao pode ser alterada.
+                      </Text>
+                    </View>
+                  )}
+
+                  {/* Legenda - apenas para instrutoras e estudio */}
+                  {userTipo !== 'aluno' && (
+                    <View style={[styles.statusLegenda, { backgroundColor: theme.background }]}>
+                      <Text style={[styles.statusLegendaTitle, { color: theme.text }]}>Legenda:</Text>
+                      <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                        A = Aguardando chegar (padrao)
+                      </Text>
+                      <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                        F = Finalizada (aula dada, valor registrado)
+                      </Text>
+                      <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                        N = Nao compareceu (aula contabilizada)
+                      </Text>
+                      <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                        AJ = Ausencia justificada (permite reposicao)
+                      </Text>
+                      <Text style={[styles.statusLegendaItem, { color: theme.textSecondary }]}>
+                        AP = Ausencia do profissional (permite reposicao)
+                      </Text>
+                    </View>
+                  )}
                 </View>
               </View>
             </ScrollView>
@@ -1602,6 +1682,9 @@ export default function AgendaInstrutoras({ navigation }) {
       </ScrollView>
 
       {/* Modais */}
+      {/* Footer Navigation */}
+      <BottomTabBar activeTab="agenda" />
+
       {renderInstrutoraModal()}
       {renderAlunoModal()}
     </View>
@@ -2571,5 +2654,43 @@ const styles = StyleSheet.create({
     marginTop: 12,
     fontSize: 16,
     fontWeight: '600',
+  },
+
+  // Status Loading e Disabled
+  statusLoadingContainer: {
+    padding: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  statusLoadingText: {
+    marginTop: 12,
+    fontSize: 14,
+  },
+
+  statusButtonLarge: {
+    paddingVertical: 16,
+    paddingHorizontal: 24,
+    borderRadius: 16,
+    alignItems: 'center',
+    minWidth: 140,
+    marginBottom: 12,
+  },
+
+  statusButtonDisabled: {
+    opacity: 0.5,
+  },
+
+  statusAvisoContainer: {
+    padding: 12,
+    borderRadius: 12,
+    marginTop: 16,
+    alignItems: 'center',
+  },
+
+  statusAvisoText: {
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
   },
 });

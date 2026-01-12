@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -6,34 +6,29 @@ import {
   TouchableOpacity,
   ScrollView,
   Dimensions,
+  RefreshControl,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import DrawerMenu from '../components/DrawerMenu';
+import BottomTabBar from '../components/BottomTabBar';
+import AtendimentosCard from '../components/Home/AtendimentosCard';
+import AniversariantesCard from '../components/Home/AniversariantesCard';
 import { useTheme } from '../contexts/ThemeContext';
 
 const { width } = Dimensions.get('window');
 
 export default function HomeScreen({ navigation }) {
-  const { isDarkMode, toggleTheme, theme, colors } = useTheme();
+  const { isDarkMode, toggleTheme, theme } = useTheme();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
 
-  // Dados mockados (depois você vai buscar da API)
-  const atendimentosData = {
-    hoje: 12,
-    semana: 67,
-    mes: 243,
-  };
-
-  const aniversariantes = [
-    { nome: 'Maria Silva', foto: '👩', idade: 45 },
-    { nome: 'João Santos', foto: '👨', idade: 32 },
-    { nome: 'Ana Costa', foto: '👩‍🦱', idade: 28 },
-  ];
-
-  const aniversariosMatricula = [
-    { nome: 'Carlos Oliveira', foto: '👨‍🦲', anos: 2 },
-    { nome: 'Paula Ferreira', foto: '👩‍🦰', anos: 1 },
-  ];
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    setRefreshTrigger(prev => prev + 1);
+    // Simula um delay para o refresh control
+    setTimeout(() => setRefreshing(false), 1000);
+  }, []);
 
   const menuItems = [
     { id: 1, nome: 'Minha Agenda', icon: '📅', cor: '#007AFF', screen: 'AgendaInstrutoras' },
@@ -78,6 +73,14 @@ export default function HomeScreen({ navigation }) {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            colors={[theme.primary]}
+            tintColor={theme.primary}
+          />
+        }
       >
         {/* Grid de Ícones */}
         <View style={styles.gridContainer}>
@@ -109,187 +112,17 @@ export default function HomeScreen({ navigation }) {
           ))}
         </View>
 
-        {/* Card de Atendimentos */}
-        <View style={[styles.card, { backgroundColor: theme.card }]}>
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>
-              📈 Atendimentos
-            </Text>
-          </View>
+        {/* Card de Atendimentos - Dados reais do banco */}
+        <AtendimentosCard theme={theme} onRefresh={refreshTrigger} />
 
-          <View style={styles.statsContainer}>
-            <View style={styles.statItem}>
-              <Text style={[styles.statNumber, { color: theme.primary }]}>
-                {atendimentosData.hoje}
-              </Text>
-              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
-                Hoje
-              </Text>
-            </View>
-
-            <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-            <View style={styles.statItem}>
-              <Text style={[styles.statNumber, { color: '#007AFF' }]}>
-                {atendimentosData.semana}
-              </Text>
-              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
-                Esta Semana
-              </Text>
-            </View>
-
-            <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-            <View style={styles.statItem}>
-              <Text style={[styles.statNumber, { color: '#FF9500' }]}>
-                {atendimentosData.mes}
-              </Text>
-              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
-                Este Mês
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Card de Aniversariantes do Dia */}
-        <View style={[styles.card, { backgroundColor: theme.card }]}>
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>
-              🎂 Aniversariantes do Dia
-            </Text>
-            <View style={[styles.badge, { backgroundColor: theme.primary }]}>
-              <Text style={styles.badgeText}>{aniversariantes.length}</Text>
-            </View>
-          </View>
-
-          {aniversariantes.length > 0 ? (
-            aniversariantes.map((pessoa, index) => (
-              <View
-                key={index}
-                style={[
-                  styles.listItem,
-                  {
-                    borderBottomColor: theme.border,
-                    borderBottomWidth: index < aniversariantes.length - 1 ? 1 : 0,
-                  },
-                ]}
-              >
-                <Text style={styles.avatarEmoji}>{pessoa.foto}</Text>
-                <View style={styles.listItemInfo}>
-                  <Text style={[styles.listItemName, { color: theme.text }]}>
-                    {pessoa.nome}
-                  </Text>
-                  <Text style={[styles.listItemDetail, { color: theme.textSecondary }]}>
-                    {pessoa.idade} anos 🎉
-                  </Text>
-                </View>
-              </View>
-            ))
-          ) : (
-            <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-              Nenhum aniversariante hoje
-            </Text>
-          )}
-        </View>
-
-        {/* Card de Aniversário de Matrícula */}
-        <View style={[styles.card, { backgroundColor: theme.card }]}>
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>
-              🎓 Aniversário de Matrícula
-            </Text>
-            <View style={[styles.badge, { backgroundColor: theme.accent }]}>
-              <Text style={styles.badgeText}>{aniversariosMatricula.length}</Text>
-            </View>
-          </View>
-
-          {aniversariosMatricula.length > 0 ? (
-            aniversariosMatricula.map((pessoa, index) => (
-              <View
-                key={index}
-                style={[
-                  styles.listItem,
-                  {
-                    borderBottomColor: theme.border,
-                    borderBottomWidth: index < aniversariosMatricula.length - 1 ? 1 : 0,
-                  },
-                ]}
-              >
-                <Text style={styles.avatarEmoji}>{pessoa.foto}</Text>
-                <View style={styles.listItemInfo}>
-                  <Text style={[styles.listItemName, { color: theme.text }]}>
-                    {pessoa.nome}
-                  </Text>
-                  <Text style={[styles.listItemDetail, { color: theme.textSecondary }]}>
-                    {pessoa.anos} {pessoa.anos === 1 ? 'ano' : 'anos'} de estúdio 🏆
-                  </Text>
-                </View>
-              </View>
-            ))
-          ) : (
-            <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-              Nenhum aniversário de matrícula hoje
-            </Text>
-          )}
-        </View>
+        {/* Cards de Aniversariantes */}
+        <AniversariantesCard theme={theme} refreshTrigger={refreshTrigger} />
 
         <View style={{ height: 100 }} />
       </ScrollView>
 
       {/* Footer Navigation */}
-      <View style={[styles.footer, { backgroundColor: isDarkMode ? colors.light.card : colors.dark.background }]}>
-        <TouchableOpacity
-          style={styles.footerButton}
-          activeOpacity={0.7}
-          onPress={() => console.log('Ir para Home')}
-        >
-          <Text style={[styles.footerIcon, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            🏠
-          </Text>
-          <Text style={[styles.footerLabel, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            Home
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.footerButton}
-          activeOpacity={0.7}
-          onPress={() => navigation.navigate('AgendaInstrutoras')}
-        >
-          <Text style={[styles.footerIcon, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            📅
-          </Text>
-          <Text style={[styles.footerLabel, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            Agenda
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.footerButton}
-          activeOpacity={0.7}
-          onPress={() => console.log('Ir para Clientes')}
-        >
-          <Text style={[styles.footerIcon, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            👥
-          </Text>
-          <Text style={[styles.footerLabel, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            Clientes
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.footerButton}
-          activeOpacity={0.7}
-          onPress={() => console.log('Ir para Aulas Dadas')}
-        >
-          <Text style={[styles.footerIcon, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            ✅
-          </Text>
-          <Text style={[styles.footerLabel, { color: isDarkMode ? colors.light.text : colors.dark.text }]}>
-            Aulas
-          </Text>
-        </TouchableOpacity>
-      </View>
+      <BottomTabBar activeTab="home" />
 
       {/* Drawer Menu */}
       <DrawerMenu
@@ -388,155 +221,5 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
     lineHeight: 14,
-  },
-
-  card: {
-    borderRadius: 16,
-    padding: 20,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-
-  cardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-  },
-
-  badge: {
-    minWidth: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 8,
-  },
-
-  badgeText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-
-  statsContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-  },
-
-  statItem: {
-    alignItems: 'center',
-    flex: 1,
-  },
-
-  statNumber: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    marginBottom: 4,
-  },
-
-  statLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-
-  divider: {
-    width: 1,
-    height: 40,
-  },
-
-  listItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-  },
-
-  avatarEmoji: {
-    fontSize: 40,
-    marginRight: 12,
-  },
-
-  listItemInfo: {
-    flex: 1,
-  },
-
-  listItemName: {
-    fontSize: 16,
-    fontWeight: '600',
-    marginBottom: 2,
-  },
-
-  listItemDetail: {
-    fontSize: 14,
-  },
-
-  emptyText: {
-    fontSize: 14,
-    textAlign: 'center',
-    paddingVertical: 20,
-  },
-
-  floatingButton: {
-    position: 'absolute',
-    right: 24,
-    bottom: 24,
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 8,
-  },
-
-  floatingButtonText: {
-    fontSize: 28,
-    color: '#fff',
-  },
-
-  footer: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-    paddingVertical: 1,
-    paddingBottom: 8,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.1)',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 8,
-  },
-
-  footerButton: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingVertical: 8,
-  },
-
-  footerIcon: {
-    fontSize: 24,
-    marginBottom: 12,
-
-  },
-
-  footerLabel: {
-    fontSize: 11,
-    fontWeight: '600',
   },
 });

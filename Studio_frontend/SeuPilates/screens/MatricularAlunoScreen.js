@@ -18,6 +18,8 @@ import { useTheme } from '../contexts/ThemeContext';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import { fetchList, createResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function MatricularAlunoScreen({ navigation, route }) {
   const { isDarkMode, toggleTheme, theme: baseTheme } = useTheme();
@@ -65,8 +67,6 @@ export default function MatricularAlunoScreen({ navigation, route }) {
     purple: isDarkMode ? '#bf5af2' : '#af52de',
   };
 
-  const API_URL = 'http://192.168.1.114:8000/api';
-
   useEffect(() => {
     loadInitialData();
   }, []);
@@ -92,7 +92,6 @@ export default function MatricularAlunoScreen({ navigation, route }) {
 
   const loadInitialData = async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
       const estudioStr = await AsyncStorage.getItem('@estudioData');
 
       if (estudioStr) {
@@ -100,65 +99,42 @@ export default function MatricularAlunoScreen({ navigation, route }) {
       }
 
       // Carregar todos os dados em paralelo
-      const [alunosRes, planosRes, instrutorasRes, estudioRes, atribuicoesRes, horariosRes, diasRes] = await Promise.all([
-        fetch(`${API_URL}/alunos/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/planos/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/instrutoras/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/estudios/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/atribuicoes_instrutoras/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/horarios_disponiveis/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/dias_disponiveis/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
+      const [alunosResult, planosResult, instrutorasResult, estudioResult, atribuicoesResult, horariosResult, diasResult] = await Promise.all([
+        fetchList(API_ENDPOINTS.ALUNOS.BASE),
+        fetchList(API_ENDPOINTS.PLANOS.BASE),
+        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE),
+        fetchList(API_ENDPOINTS.ESTUDIOS.BASE),
+        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE),
+        fetchList(`${API_ENDPOINTS.HORARIOS.BASE}disponiveis/`),
+        fetchList(`${API_ENDPOINTS.DIAS.BASE}disponiveis/`),
       ]);
 
-      if (alunosRes.ok) {
-        const data = await alunosRes.json();
-        setAlunos(data);
+      if (alunosResult.success) {
+        setAlunos(alunosResult.data);
       }
 
-      if (planosRes.ok) {
-        const data = await planosRes.json();
-        setPlanos(data.filter(p => p.ativo));
+      if (planosResult.success) {
+        setPlanos(planosResult.data.filter(p => p.ativo));
       }
 
-      if (instrutorasRes.ok) {
-        const data = await instrutorasRes.json();
-        setInstrutoras(data);
+      if (instrutorasResult.success) {
+        setInstrutoras(instrutorasResult.data);
       }
 
-      if (estudioRes.ok) {
-        const data = await estudioRes.json();
-        if (data.length > 0) {
-          setEstudioData(data[0]);
-        }
+      if (estudioResult.success && estudioResult.data.length > 0) {
+        setEstudioData(estudioResult.data[0]);
       }
 
-      if (atribuicoesRes.ok) {
-        const data = await atribuicoesRes.json();
-        setAtribuicoes(data);
+      if (atribuicoesResult.success) {
+        setAtribuicoes(atribuicoesResult.data);
       }
 
-      if (horariosRes.ok) {
-        const data = await horariosRes.json();
-        setHorariosDisponiveis(data);
+      if (horariosResult.success) {
+        setHorariosDisponiveis(horariosResult.data);
       }
 
-      if (diasRes.ok) {
-        const data = await diasRes.json();
-        setDiasDisponiveis(data);
+      if (diasResult.success) {
+        setDiasDisponiveis(diasResult.data);
       }
 
     } catch (error) {
@@ -275,46 +251,30 @@ export default function MatricularAlunoScreen({ navigation, route }) {
     setSaving(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
       const dataFim = calcularDataFim(dataInicio, selectedPlano);
 
       // 1. Criar MatriculaPlano
-      const matriculaPlanoRes = await fetch(`${API_URL}/matriculas_plano/`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          aluno: selectedAluno.id,
-          plano: selectedPlano.id,
-          data_inicio: dataInicio.toISOString().split('T')[0],
-          data_fim: dataFim.toISOString().split('T')[0],
-          valor_pago: parseFloat(valorPago),
-          status: 'ativo',
-          observacoes: observacoes,
-        }),
+      const matriculaPlanoResult = await createResource(API_ENDPOINTS.MATRICULAS_PLANO.BASE, {
+        aluno: selectedAluno.id,
+        plano: selectedPlano.id,
+        data_inicio: dataInicio.toISOString().split('T')[0],
+        data_fim: dataFim.toISOString().split('T')[0],
+        valor_pago: parseFloat(valorPago),
+        status: 'ativo',
+        observacoes: observacoes,
       });
 
-      if (!matriculaPlanoRes.ok) {
-        const error = await matriculaPlanoRes.json();
-        throw new Error(error.detail || 'Erro ao criar matricula');
+      if (!matriculaPlanoResult.success) {
+        throw new Error(matriculaPlanoResult.error || 'Erro ao criar matricula');
       }
 
-      const matriculaPlano = await matriculaPlanoRes.json();
+      const matriculaPlano = matriculaPlanoResult.data;
 
       // 2. Criar Matriculas (vinculo com instrutoras/horarios)
       const matriculasPromises = selectedAtribuicoes.map(atribuicao =>
-        fetch(`${API_URL}/matriculas/`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            aluno: selectedAluno.id,
-            atribuicao: atribuicao.id,
-          }),
+        createResource(API_ENDPOINTS.MATRICULAS.BASE, {
+          aluno: selectedAluno.id,
+          atribuicao: atribuicao.id,
         })
       );
 
@@ -960,6 +920,11 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                               return;
                             }
 
+                            // Validar limite de horarios baseado no plano
+                            const limiteHorarios = selectedPlano?.tipo === 'fixo'
+                              ? selectedPlano.vezes_por_semana
+                              : null;
+
                             const atribuicaoData = {
                               id: horarioData.atribuicaoId,
                               instrutora_id: instrutora.id,
@@ -971,6 +936,14 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                             if (isSelected) {
                               setSelectedAtribuicoes(prev => prev.filter(a => a.id !== horarioData.atribuicaoId));
                             } else {
+                              // Verificar se ja atingiu o limite
+                              if (limiteHorarios && selectedAtribuicoes.length >= limiteHorarios) {
+                                Alert.alert(
+                                  'Limite de Horarios',
+                                  `O plano "${selectedPlano.nome}" permite apenas ${limiteHorarios} aula(s) por semana. Remova um horario antes de adicionar outro.`
+                                );
+                                return;
+                              }
                               setSelectedAtribuicoes(prev => [...prev, atribuicaoData]);
                             }
                           }}
@@ -1016,11 +989,32 @@ export default function MatricularAlunoScreen({ navigation, route }) {
             )}
           </ScrollView>
 
-          {/* Resumo de selecao */}
-          {selectedAtribuicoes.length > 0 && (
-            <View style={[styles.selectionSummary, { backgroundColor: theme.success + '15' }]}>
-              <Text style={[styles.selectionSummaryText, { color: theme.success }]}>
-                {selectedAtribuicoes.length} horario(s) selecionado(s)
+          {/* Resumo de selecao com limite */}
+          {selectedPlano && (
+            <View style={[
+              styles.selectionSummary,
+              {
+                backgroundColor: selectedAtribuicoes.length > 0
+                  ? (selectedPlano.tipo === 'fixo' && selectedAtribuicoes.length === selectedPlano.vezes_por_semana
+                    ? theme.success + '15'
+                    : theme.warning + '15')
+                  : theme.background
+              }
+            ]}>
+              <Text style={[
+                styles.selectionSummaryText,
+                {
+                  color: selectedAtribuicoes.length > 0
+                    ? (selectedPlano.tipo === 'fixo' && selectedAtribuicoes.length === selectedPlano.vezes_por_semana
+                      ? theme.success
+                      : theme.warning)
+                    : theme.textSecondary
+                }
+              ]}>
+                {selectedAtribuicoes.length} de {selectedPlano.tipo === 'fixo' ? selectedPlano.vezes_por_semana : 'N'} horario(s) selecionado(s)
+                {selectedPlano.tipo === 'fixo' && selectedAtribuicoes.length < selectedPlano.vezes_por_semana && (
+                  ` (faltam ${selectedPlano.vezes_por_semana - selectedAtribuicoes.length})`
+                )}
               </Text>
             </View>
           )}

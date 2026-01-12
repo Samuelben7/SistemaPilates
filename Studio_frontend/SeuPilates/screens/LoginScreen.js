@@ -15,6 +15,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import { login } from '../services/apiService';
 
 export default function LoginScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme } = useTheme();
@@ -32,20 +33,14 @@ export default function LoginScreen({ navigation }) {
     setLoading(true);
 
     try {
-      const response = await fetch('http://192.168.1.114:8000/api/login/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.toLowerCase().trim(),
-          password,
-        }),
-      });
+      // ✨ Usando o novo serviço de API centralizado
+      const result = await login(email.toLowerCase().trim(), password);
 
-      const data = await response.json();
-      
-      console.log('📦 Resposta da API:', JSON.stringify(data, null, 2));
+      console.log('📦 Resposta da API:', JSON.stringify(result, null, 2));
 
-      if (response.ok) {
+      if (result.success) {
+        const data = result.data;
+
         // Verificar se a resposta tem a estrutura esperada
         if (!data.user) {
           Alert.alert('Erro', 'Resposta inválida do servidor');
@@ -73,7 +68,8 @@ export default function LoginScreen({ navigation }) {
           ['@userNumero', data.user.numero || ''],
           ['@userComplemento', data.user.complemento || ''],
           ['@userPhoto', data.user.foto_perfil || ''],
-          
+          ['@userFotoPerfil', data.user.foto_perfil || ''], // Duplicado para compatibilidade
+
         ];
 
         // Dados do estúdio (se existir)
@@ -82,7 +78,8 @@ export default function LoginScreen({ navigation }) {
             ['@estudioId', (data.estudio.id || '').toString()],
             ['@estudioNome', data.estudio.nome || ''],
             ['@estudioLogo', data.estudio.logo_url || ''],
-            ['@estudioEndereco', data.estudio.endereco || '']
+            ['@estudioEndereco', data.estudio.endereco || ''],
+            ['@estudioCnpj', data.estudio.cnpj || '']
           );
         }
 
@@ -95,11 +92,12 @@ export default function LoginScreen({ navigation }) {
 
         console.log('✅ Login bem-sucedido! Dados salvos.');
         console.log('👤 Tipo de usuário:', data.user.tipo);
-        
+
         // Navegar para a tela correta
         navigation.replace('HomeScreen'); // ou 'SetupScreen' se preferir
       } else {
-        Alert.alert('Erro', data.message || data.error || 'Email ou senha inválidos');
+        // ✨ Tratamento de erro simplificado
+        Alert.alert('Erro', result.error || 'Email ou senha inválidos');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão com o servidor');

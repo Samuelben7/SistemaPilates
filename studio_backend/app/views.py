@@ -463,8 +463,11 @@ class RegisterView(APIView):
 
 
 from django.utils.http import urlsafe_base64_decode
+from django.shortcuts import render
 
 class ActivateView(APIView):
+    permission_classes = []  # Permitir acesso sem autenticação
+
     def get(self, request, uid, token):
         try:
             user_id = urlsafe_base64_decode(uid).decode('utf-8')
@@ -475,9 +478,9 @@ class ActivateView(APIView):
         if user and default_token_generator.check_token(user, token):
             user.is_active = True
             user.save()
-            return Response({"message": "Conta ativada com sucesso!"}, status=200)
+            return render(request, 'account/activation_success.html')
         else:
-            return Response({"error": "Token inválido ou expirado"}, status=400)
+            return render(request, 'account/activation_error.html')
 
 
 
@@ -926,16 +929,33 @@ class AulaMinistradaViewSet(viewsets.ModelViewSet):
             try:
                 matricula = MatriculaPlano.objects.get(id=matricula_id)
 
-                aula = AulaMinistrada.objects.create(
+                # Verificar se já existe aula para evitar constraint violation
+                aula_existente = AulaMinistrada.objects.filter(
                     matricula_plano=matricula,
-                    instrutora=request.user,
-                    atribuicao_id=atribuicao_id,
                     data_aula=data_aula,
-                    horario_inicio=horario_inicio,
-                    horario_fim=horario_fim,
-                    status='finalizada' if presente else 'nao_compareceu'
-                )
-                aulas_criadas.append(aula)
+                    horario_inicio=horario_inicio
+                ).first()
+
+                if aula_existente:
+                    # Atualizar aula existente
+                    aula_existente.status = 'finalizada' if presente else 'nao_compareceu'
+                    aula_existente.instrutora = request.user
+                    aula_existente.atribuicao_id = atribuicao_id
+                    aula_existente.horario_fim = horario_fim
+                    aula_existente.save()
+                    aulas_criadas.append(aula_existente)
+                else:
+                    # Criar nova aula
+                    aula = AulaMinistrada.objects.create(
+                        matricula_plano=matricula,
+                        instrutora=request.user,
+                        atribuicao_id=atribuicao_id,
+                        data_aula=data_aula,
+                        horario_inicio=horario_inicio,
+                        horario_fim=horario_fim,
+                        status='finalizada' if presente else 'nao_compareceu'
+                    )
+                    aulas_criadas.append(aula)
 
             except Exception as e:
                 continue
@@ -1009,7 +1029,8 @@ class AulaMinistradaViewSet(viewsets.ModelViewSet):
             else:
                 instrutora = request.user
 
-            # Verificar se já existe aula registrada
+            # Verificar se já existe aula registrada para este aluno/dia/horário
+            # A constraint unique_together é: (matricula_plano, data_aula, horario_inicio)
             aula_existente = AulaMinistrada.objects.filter(
                 matricula_plano=matricula,
                 data_aula=data_aula,
@@ -1017,6 +1038,12 @@ class AulaMinistradaViewSet(viewsets.ModelViewSet):
             ).first()
 
             if aula_existente:
+                # Só permite atualizar se ainda estiver como 'aguardando'
+                if aula_existente.status != 'aguardando' and aula_existente.status != novo_status:
+                    return Response(
+                        {'error': f'Esta aula já foi registrada como "{aula_existente.get_status_display()}". Não é possível alterar.'},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
                 # Atualizar status da aula existente
                 aula_existente.status = novo_status
                 aula_existente.save()
@@ -1046,6 +1073,179 @@ class AulaMinistradaViewSet(viewsets.ModelViewSet):
                 {'error': str(e)},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+    @action(detail=False, methods=['get'])
+    def consultar_status(self, request):
+        """
+        Consulta o status de uma aula específica
+        GET /api/aulas_ministradas/consultar_status/?matricula_plano=1&instrutora=2&data_aula=2025-01-03&horario_inicio=08:00
+        """
+        matricula_id = request.query_params.get('matricula_plano')
+        instrutora_id = request.query_params.get('instrutora')
+        data_aula = request.query_params.get('data_aula')
+        horario_inicio = request.query_params.get('horario_inicio')
+
+        if not all([matricula_id, instrutora_id, data_aula, horario_inicio]):
+            return Response({'status': 'aguardando', 'aula_existe': False})
+
+        aula = AulaMinistrada.objects.filter(
+            matricula_plano_id=matricula_id,
+            instrutora_id=instrutora_id,
+            data_aula=data_aula,
+            horario_inicio=horario_inicio
+        ).first()
+
+        if aula:
+            return Response({
+                'status': aula.status,
+                'status_display': aula.get_status_display(),
+                'aula_existe': True,
+                'aula_dada': aula.aula_dada,
+                'pode_editar': aula.status == 'aguardando',
+            })
+        else:
+            return Response({
+                'status': 'aguardando',
+                'aula_existe': False,
+                'pode_editar': True,
+            })
+
+    @action(detail=False, methods=['post'])
+    def recalcular_valores(self, request):
+        """
+        Recalcula os valores de todas as aulas dadas (para corrigir aulas existentes)
+        POST /api/aulas_ministradas/recalcular_valores/
+        """
+        if request.user.tipo != 'estudio':
+            raise PermissionDenied("Apenas estúdios podem recalcular valores")
+
+        estudio = request.user.estudios_donos.first()
+        if not estudio:
+            return Response(
+                {'error': 'Estúdio não encontrado'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Buscar todas as aulas dadas do estúdio
+        aulas = AulaMinistrada.objects.filter(
+            matricula_plano__plano__estudio=estudio,
+            aula_dada=True
+        )
+
+        total_recalculadas = 0
+        for aula in aulas:
+            valor_antigo = aula.valor_instrutora
+            aula.calcular_valores()
+            aula.save(update_fields=['valor_aula', 'valor_base_aula_plano', 'valor_instrutora', 'percentual_aplicado'])
+            if aula.valor_instrutora != valor_antigo:
+                total_recalculadas += 1
+
+        return Response({
+            'message': f'{total_recalculadas} aulas recalculadas com sucesso',
+            'total_aulas': aulas.count()
+        })
+
+    @action(detail=False, methods=['get'])
+    def relatorio_instrutora(self, request):
+        """
+        Gera dados do relatório para uma instrutora
+        GET /api/aulas_ministradas/relatorio_instrutora/?instrutora_id=1&mes=1&ano=2026
+        """
+        user = request.user
+        instrutora_id = request.query_params.get('instrutora_id')
+        mes = request.query_params.get('mes')
+        ano = request.query_params.get('ano')
+
+        if not mes or not ano:
+            return Response(
+                {'error': 'Informe mes e ano'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Determinar a instrutora
+        if user.tipo == 'estudio':
+            if not instrutora_id:
+                return Response(
+                    {'error': 'Informe instrutora_id'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            estudio = user.estudios_donos.first()
+            try:
+                instrutora = Usuario.objects.get(id=instrutora_id, tipo='instrutora')
+            except Usuario.DoesNotExist:
+                return Response(
+                    {'error': 'Instrutora não encontrada'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+        elif user.tipo == 'instrutora':
+            instrutora = user
+            estudio = user.estudios.select_related('estudio').first()
+            estudio = estudio.estudio if estudio else None
+        else:
+            raise PermissionDenied("Sem permissão para acessar este relatório")
+
+        # Buscar aulas da instrutora no período
+        aulas = AulaMinistrada.objects.filter(
+            instrutora=instrutora,
+            data_aula__month=mes,
+            data_aula__year=ano,
+            aula_dada=True
+        ).select_related(
+            'matricula_plano__aluno',
+            'matricula_plano__plano'
+        ).order_by('data_aula', 'horario_inicio')
+
+        # Montar dados do relatório
+        aulas_data = []
+        total_valor = Decimal('0.00')
+
+        for aula in aulas:
+            aluno = aula.matricula_plano.aluno
+            aulas_data.append({
+                'data': aula.data_aula.strftime('%d/%m/%Y'),
+                'horario': f"{aula.horario_inicio.strftime('%H:%M')} - {aula.horario_fim.strftime('%H:%M')}",
+                'aluno': f"{aluno.first_name} {aluno.last_name}".strip() or aluno.email,
+                'plano': aula.matricula_plano.plano.nome,
+                'valor_aula': float(aula.valor_aula),
+                'percentual': float(aula.percentual_aplicado),
+                'valor_instrutora': float(aula.valor_instrutora),
+                'status': aula.get_status_display(),
+            })
+            total_valor += aula.valor_instrutora
+
+        # Buscar contrato ativo
+        contrato = ContratoInstrutora.objects.filter(
+            instrutora=instrutora,
+            estudio=estudio,
+            ativo=True
+        ).first()
+
+        # Dados do estúdio
+        estudio_data = {
+            'nome': estudio.nome if estudio else '',
+            'logo_url': request.build_absolute_uri(estudio.logo.url) if estudio and estudio.logo else None,
+            'endereco': estudio.endereco if estudio else '',
+        }
+
+        return Response({
+            'estudio': estudio_data,
+            'instrutora': {
+                'id': instrutora.id,
+                'nome': f"{instrutora.first_name} {instrutora.last_name}".strip() or instrutora.email,
+                'email': instrutora.email,
+                'percentual': float(contrato.percentual_pagamento) if contrato else 0,
+            },
+            'periodo': {
+                'mes': int(mes),
+                'ano': int(ano),
+                'mes_nome': calendar.month_name[int(mes)],
+            },
+            'aulas': aulas_data,
+            'resumo': {
+                'total_aulas': len(aulas_data),
+                'total_valor': float(total_valor),
+            }
+        })
 
 
 # ==========================================
@@ -1698,4 +1898,195 @@ class RelatorioMensalInstrutora(APIView):
                 'valor_a_receber': float(total_valor_instrutora),
             },
             'detalhamento': dias_ordenados,
+        })
+
+
+# ==========================================
+# ANIVERSARIANTES E ANIVERSÁRIOS DE MATRÍCULA
+# ==========================================
+
+class AniversariosView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        """
+        Retorna aniversariantes do dia e aniversários de matrícula
+        GET /api/aniversarios/
+        """
+        user = request.user
+        hoje = timezone.now().date()
+        dia_hoje = hoje.day
+        mes_hoje = hoje.month
+
+        # Determinar o estúdio baseado no tipo de usuário
+        estudio = None
+        if user.tipo == 'estudio':
+            estudio = user.estudios_donos.first()
+        elif user.tipo == 'instrutora':
+            vinculo = user.estudios.first()
+            estudio = vinculo.estudio if vinculo else None
+        elif user.tipo == 'aluno':
+            estudio = user.estudio
+
+        if not estudio:
+            return Response({
+                'aniversariantes': [],
+                'aniversarios_matricula': []
+            })
+
+        # ==========================================
+        # ANIVERSARIANTES DO DIA (data_nascimento)
+        # Inclui: alunos do estúdio + instrutoras vinculadas + owner do estúdio
+        # ==========================================
+        from django.db.models import Q
+
+        # IDs das instrutoras vinculadas ao estúdio
+        instrutoras_ids = estudio.instrutoras.values_list('instrutora_id', flat=True)
+
+        aniversariantes_qs = Usuario.objects.filter(
+            Q(tipo='aluno', estudio=estudio) |  # Alunos do estúdio
+            Q(id__in=instrutoras_ids) |  # Instrutoras vinculadas
+            Q(id=estudio.owner_id)  # Owner do estúdio
+        ).filter(
+            data_nascimento__day=dia_hoje,
+            data_nascimento__month=mes_hoje
+        ).distinct()
+
+        aniversariantes = []
+        for usuario in aniversariantes_qs:
+            # Calcular idade
+            data_nasc = usuario.data_nascimento
+            idade = hoje.year - data_nasc.year
+            # Ajustar se ainda não fez aniversário este ano
+            if (hoje.month, hoje.day) < (data_nasc.month, data_nasc.day):
+                idade -= 1
+
+            aniversariantes.append({
+                'id': usuario.id,
+                'nome': f"{usuario.first_name} {usuario.last_name}".strip() or usuario.email.split('@')[0],
+                'email': usuario.email,
+                'tipo': usuario.tipo,
+                'foto_url': request.build_absolute_uri(usuario.foto_perfil.url) if usuario.foto_perfil else None,
+                'idade': idade,
+                'data_nascimento': data_nasc.strftime('%d/%m/%Y'),
+            })
+
+        # ==========================================
+        # ANIVERSÁRIOS DE MATRÍCULA (criado_em)
+        # ==========================================
+        # Buscar matrículas ativas criadas no mesmo dia/mês (mas anos anteriores)
+        matriculas_aniversario = MatriculaPlano.objects.filter(
+            plano__estudio=estudio,
+            status='ativo',
+            criado_em__day=dia_hoje,
+            criado_em__month=mes_hoje
+        ).exclude(
+            criado_em__year=hoje.year  # Excluir matrículas feitas hoje (não é aniversário)
+        ).select_related('aluno', 'plano')
+
+        aniversarios_matricula = []
+        for matricula in matriculas_aniversario:
+            aluno = matricula.aluno
+            data_matricula = matricula.criado_em.date()
+            anos_de_estudio = hoje.year - data_matricula.year
+
+            aniversarios_matricula.append({
+                'id': matricula.id,
+                'aluno_id': aluno.id,
+                'nome': f"{aluno.first_name} {aluno.last_name}".strip() or aluno.email.split('@')[0],
+                'email': aluno.email,
+                'foto_url': request.build_absolute_uri(aluno.foto_perfil.url) if aluno.foto_perfil else None,
+                'anos': anos_de_estudio,
+                'data_matricula': data_matricula.strftime('%d/%m/%Y'),
+                'plano': matricula.plano.nome,
+            })
+
+        return Response({
+            'data_hoje': hoje.strftime('%d/%m/%Y'),
+            'aniversariantes': aniversariantes,
+            'aniversarios_matricula': aniversarios_matricula,
+        })
+
+
+# ==========================================
+# ESTATÍSTICAS DE ATENDIMENTOS (HOME)
+# ==========================================
+
+class EstatisticasAtendimentosView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        """
+        Retorna estatísticas de atendimentos (aulas finalizadas)
+        - Estúdio: todas as aulas do estúdio
+        - Instrutora: apenas suas aulas
+        - Aluno: apenas suas aulas
+        GET /api/estatisticas-atendimentos/
+        """
+        user = request.user
+        hoje = timezone.now().date()
+
+        # Últimos 7 dias (incluindo hoje)
+        inicio_7_dias = hoje - timedelta(days=6)
+
+        # Últimos 30 dias (incluindo hoje)
+        inicio_30_dias = hoje - timedelta(days=29)
+
+        # Base queryset dependendo do tipo de usuário
+        if user.tipo == 'estudio':
+            estudio = user.estudios_donos.first()
+            if not estudio:
+                return Response({
+                    'hoje': 0,
+                    'semana': 0,
+                    'mes': 0,
+                    'label': 'Atendimentos'
+                })
+
+            # Todas as aulas finalizadas do estúdio
+            base_qs = AulaMinistrada.objects.filter(
+                matricula_plano__plano__estudio=estudio,
+                status='finalizada'
+            )
+            label = 'Atendimentos'
+
+        elif user.tipo == 'instrutora':
+            # Apenas aulas da instrutora
+            base_qs = AulaMinistrada.objects.filter(
+                instrutora=user,
+                status='finalizada'
+            )
+            label = 'Minhas Aulas'
+
+        elif user.tipo == 'aluno':
+            # Apenas aulas do aluno
+            base_qs = AulaMinistrada.objects.filter(
+                matricula_plano__aluno=user,
+                status='finalizada'
+            )
+            label = 'Minhas Aulas'
+
+        else:
+            return Response({
+                'hoje': 0,
+                'semana': 0,
+                'mes': 0,
+                'label': 'Atendimentos'
+            })
+
+        # Contar aulas
+        aulas_hoje = base_qs.filter(data_aula=hoje).count()
+        aulas_7_dias = base_qs.filter(data_aula__gte=inicio_7_dias, data_aula__lte=hoje).count()
+        aulas_30_dias = base_qs.filter(data_aula__gte=inicio_30_dias, data_aula__lte=hoje).count()
+
+        return Response({
+            'hoje': aulas_hoje,
+            'semana': aulas_7_dias,  # Últimos 7 dias
+            'mes': aulas_30_dias,    # Últimos 30 dias
+            'label': label,
+            'periodo': {
+                'hoje': hoje.strftime('%d/%m/%Y'),
+                'inicio_7_dias': inicio_7_dias.strftime('%d/%m/%Y'),
+                'inicio_30_dias': inicio_30_dias.strftime('%d/%m/%Y'),
+            }
         })

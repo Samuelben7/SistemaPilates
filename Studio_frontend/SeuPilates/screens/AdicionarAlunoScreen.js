@@ -14,6 +14,8 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import { createResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function AdicionarAlunoScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme } = useTheme();
@@ -69,30 +71,18 @@ export default function AdicionarAlunoScreen({ navigation }) {
     setLoading(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
-      const response = await fetch('http://192.168.1.114:8000/api/alunos/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          first_name: firstName.trim(),
-          last_name: lastName.trim(),
-          email: email.toLowerCase().trim(),
-          cpf_cnpj: cpfLimpo,
-          password: password,
-          tipo: 'aluno',
-        }),
+      const result = await createResource(API_ENDPOINTS.ALUNOS.BASE, {
+        first_name: firstName.trim(),
+        last_name: lastName.trim(),
+        email: email.toLowerCase().trim(),
+        cpf_cnpj: cpfLimpo,
+        password: password,
+        tipo: 'aluno',
       });
 
-      const data = await response.json();
-      
-      console.log('📦 Resposta da API:', JSON.stringify(data, null, 2));
-      console.log('📊 Status:', response.status);
+      console.log('📦 Resposta da API:', JSON.stringify(result, null, 2));
 
-      if (response.ok) {
+      if (result.success) {
         Alert.alert(
           'Sucesso! 🎉',
           'Aluno cadastrado com sucesso',
@@ -116,7 +106,7 @@ export default function AdicionarAlunoScreen({ navigation }) {
       } else {
         Alert.alert(
           'Erro',
-          data.message || data.error || 'Erro ao cadastrar aluno'
+          result.error || 'Erro ao cadastrar aluno'
         );
       }
     } catch (error) {

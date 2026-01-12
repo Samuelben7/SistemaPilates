@@ -17,8 +17,8 @@ import Slider from '@react-native-community/slider';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { jwtDecode } from 'jwt-decode';
 import { useTheme } from '../contexts/ThemeContext';
-
-
+import { patchResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function StudioSetupScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme } = useTheme();
@@ -26,17 +26,20 @@ export default function StudioSetupScreen({ navigation }) {
   const [cnpj, setCnpj] = useState('');
   const [endereco, setEndereco] = useState('');
   const [logo, setLogo] = useState(null);
+  const [logoUrl, setLogoUrl] = useState(''); // URL da logo existente
   const [logoPosition, setLogoPosition] = useState({ x: 50, y: 50 });
   const [logoScale, setLogoScale] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [loadingData, setLoadingData] = useState(true);
   const [focusedInput, setFocusedInput] = useState(null);
   const [userId, setUserId] = useState(null);
+  const [estudioId, setEstudioId] = useState(null);
 
   useEffect(() => {
-    getUserIdFromToken();
+    loadEstudioData();
   }, []);
 
-  const getUserIdFromToken = async () => {
+  const loadEstudioData = async () => {
     try {
       const token = await AsyncStorage.getItem('@accessToken');
 
@@ -47,13 +50,60 @@ export default function StudioSetupScreen({ navigation }) {
       }
 
       const decoded = jwtDecode(token);
-      setUserId(decoded.user_id); // Ajuste conforme sua estrutura JWT
+      setUserId(decoded.user_id);
       console.log('User ID extraído:', decoded.user_id);
+
+      // Carregar dados do estúdio do AsyncStorage
+      const stored = await AsyncStorage.multiGet([
+        '@estudioId',
+        '@estudioNome',
+        '@estudioCnpj',
+        '@estudioEndereco',
+        '@estudioLogo',
+      ]);
+
+      const get = (key) => stored.find(i => i[0] === key)?.[1] || '';
+
+      const storedEstudioId = get('@estudioId');
+      const storedNome = get('@estudioNome');
+      const storedCnpj = get('@estudioCnpj');
+      const storedEndereco = get('@estudioEndereco');
+      const storedLogo = get('@estudioLogo');
+
+      if (storedEstudioId) {
+        setEstudioId(storedEstudioId);
+      }
+
+      if (storedNome) {
+        setNome(storedNome);
+      }
+
+      if (storedCnpj) {
+        // Formatar CNPJ para exibição
+        setCnpj(formatCNPJDisplay(storedCnpj));
+      }
+
+      if (storedEndereco) {
+        setEndereco(storedEndereco);
+      }
+
+      if (storedLogo) {
+        setLogoUrl(storedLogo);
+      }
+
+      setLoadingData(false);
     } catch (error) {
-      console.error('Erro ao decodificar token:', error);
+      console.error('Erro ao carregar dados do estúdio:', error);
       Alert.alert('Erro', 'Token inválido. Faça login novamente.');
       navigation.navigate('Login');
     }
+  };
+
+  // Formatar CNPJ para exibição (00.000.000/0000-00)
+  const formatCNPJDisplay = (text) => {
+    const cleaned = text.replace(/\D/g, '');
+    if (cleaned.length !== 14) return text;
+    return `${cleaned.slice(0, 2)}.${cleaned.slice(2, 5)}.${cleaned.slice(5, 8)}/${cleaned.slice(8, 12)}-${cleaned.slice(12)}`;
   };
 
   const pickImage = async () => {
@@ -73,6 +123,7 @@ export default function StudioSetupScreen({ navigation }) {
 
     if (!result.canceled) {
       setLogo(result.assets[0]);
+      setLogoUrl(result.assets[0].uri);
     }
   };
 
@@ -92,8 +143,15 @@ export default function StudioSetupScreen({ navigation }) {
   };
 
   const handleSaveStudio = async () => {
-    if (!nome || !cnpj || !endereco || !logo) {
-      Alert.alert('Erro', 'Preencha todos os campos e adicione um logo');
+    // Valida campos obrigatórios - logo é opcional se já existir uma
+    if (!nome || !cnpj || !endereco) {
+      Alert.alert('Erro', 'Preencha todos os campos');
+      return;
+    }
+
+    // Se não tem logo nova E não tem logo existente
+    if (!logo && !logoUrl) {
+      Alert.alert('Erro', 'Adicione um logo para o estúdio');
       return;
     }
 
@@ -109,43 +167,48 @@ export default function StudioSetupScreen({ navigation }) {
 
       const formData = new FormData();
       formData.append('nome', nome);
-      formData.append('cpf_cnpj', cnpj.replace(/\D/g, ''));
+      formData.append('cnpj', cnpj.replace(/\D/g, '')); // Corrigido: era cpf_cnpj
       formData.append('endereco', endereco);
-      formData.append('logo_position_x', logoPosition.x);
-      formData.append('logo_position_y', logoPosition.y);
-      formData.append('logo_scale', logoScale);
 
-      // Adicionar imagem
-      const uriParts = logo.uri.split('.');
-      const fileType = uriParts[uriParts.length - 1];
+      // Adicionar imagem apenas se uma nova foi selecionada
+      if (logo) {
+        const uriParts = logo.uri.split('.');
+        const fileType = uriParts[uriParts.length - 1];
 
-      formData.append('logo', {
-        uri: Platform.OS === 'ios' ? logo.uri.replace('file://', '') : logo.uri,
-        name: `logo.${fileType}`,
-        type: `image/${fileType}`,
-      });
+        formData.append('logo', {
+          uri: Platform.OS === 'ios' ? logo.uri.replace('file://', '') : logo.uri,
+          name: `logo.${fileType}`,
+          type: `image/${fileType}`,
+        });
+      }
 
-      const response = await fetch(`http://192.168.1.114:8000/api/estudios/${userId}/`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-        body: formData,
-      });
+      // Usar estudioId se disponível, senão usar userId
+      const idToUse = estudioId || userId;
 
-      if (response.status === 200) {
+      const endpoint = API_ENDPOINTS.ESTUDIOS.DETAIL(idToUse);
+      const result = await patchResource(endpoint, formData, true); // true = isFormData
+
+      if (result.success) {
+        const data = result.data;
+
+        // Atualizar AsyncStorage com os novos dados
+        await AsyncStorage.multiSet([
+          ['@estudioNome', nome],
+          ['@estudioCnpj', cnpj.replace(/\D/g, '')],
+          ['@estudioEndereco', endereco],
+          ['@estudioLogo', data.logo_url || logoUrl || ''],
+        ]);
+
         Alert.alert('Sucesso!', 'Estúdio configurado com sucesso!', [
           {
             text: 'OK',
             onPress: () => {
-              // navigation.navigate('Home');
               navigation.replace('HomeScreen');
             },
           },
         ]);
       } else {
-        const data = await response.json();
-        Alert.alert('Erro', data.message || 'Erro ao salvar estúdio');
+        Alert.alert('Erro', result.error || 'Erro ao salvar estúdio');
       }
     } catch (error) {
       Alert.alert('Erro', 'Não foi possível conectar ao servidor');
@@ -155,6 +218,18 @@ export default function StudioSetupScreen({ navigation }) {
     }
   };
 
+  // Loading state
+  if (loadingData) {
+    return (
+      <View style={[styles.container, { backgroundColor: theme.background, justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color={theme.primary} />
+        <Text style={[styles.subtitle, { color: theme.textSecondary, marginTop: 16 }]}>
+          Carregando dados do estúdio...
+        </Text>
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
@@ -163,15 +238,15 @@ export default function StudioSetupScreen({ navigation }) {
         {/* Header */}
         <View style={styles.header}>
           <Text style={[styles.title, { color: theme.text }]}>
-            Configure seu Estúdio 🧘‍♀️
+            Configure seu Estúdio
           </Text>
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
             Personalize as informações do seu estúdio
           </Text>
         </View>
 
-        {/* Preview do Logo */}
-        {logo && (
+        {/* Preview do Logo - mostra se tem logo nova OU logo existente */}
+        {(logo || logoUrl) && (
           <View
             style={[
               styles.logoPreviewContainer,
@@ -183,7 +258,7 @@ export default function StudioSetupScreen({ navigation }) {
             </Text>
             <View style={styles.previewBox}>
               <Image
-                source={{ uri: logo.uri }}
+                source={{ uri: logo ? logo.uri : logoUrl }}
                 style={[
                   styles.logoPreview,
                   {
@@ -256,7 +331,7 @@ export default function StudioSetupScreen({ navigation }) {
           onPress={pickImage}
         >
           <Text style={{ color: theme.primary, fontWeight: '600', fontSize: 16 }}>
-            {logo ? '✓ Alterar Logo' : '📁 Selecionar Logo'}
+            {logo || logoUrl ? 'Alterar Logo' : 'Selecionar Logo'}
           </Text>
         </TouchableOpacity>
 

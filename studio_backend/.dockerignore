@@ -1,0 +1,70 @@
+# ==========================================
+# DOCKERIGNORE - Arquivos ignorados no build
+# Reduz tamanho da imagem e acelera build
+# ==========================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Ambiente virtual
+venv/
+env/
+ENV/
+.venv
+
+# Django
+*.log
+db.sqlite3
+db.sqlite3-journal
+/media
+/staticfiles
+/static
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# Logs
+logs/
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Docker
+Dockerfile
+docker-compose*.yml
+.dockerignore
+
+# Testes
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Documentação
+*.md
+docs/
+
+# Outros
+.DS_Store
+*.bak
+*.tmp
+.env.local
+.env.*.local

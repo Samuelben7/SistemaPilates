@@ -13,6 +13,8 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import { fetchList, deleteResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 // Chaves do AsyncStorage
 const CACHE_KEYS = {
@@ -96,29 +98,15 @@ export default function ListarInstrutorasScreen({ navigation }) {
   // Buscar dados da API e salvar no cache
   const fetchFromAPI = async (showLoading = true) => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
       // Buscar instrutoras e atribuições em paralelo
-      const [instrutorasRes, atribuicoesRes] = await Promise.all([
-        fetch('http://192.168.1.114:8000/api/instrutoras/', {
-          method: 'GET',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        }),
-        fetch('http://192.168.1.114:8000/api/atribuicoes_instrutoras/', {
-          method: 'GET',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        }),
+      const [instrutorasResult, atribuicoesResult] = await Promise.all([
+        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE),
+        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE),
       ]);
 
-      if (instrutorasRes.ok) {
-        const instrutorasData = await instrutorasRes.json();
-        const atribuicoesData = atribuicoesRes.ok ? await atribuicoesRes.json() : [];
+      if (instrutorasResult.success) {
+        const instrutorasData = instrutorasResult.data;
+        const atribuicoesData = atribuicoesResult.success ? atribuicoesResult.data : [];
 
         // Salvar no cache
         await AsyncStorage.multiSet([
@@ -131,7 +119,7 @@ export default function ListarInstrutorasScreen({ navigation }) {
         setInstrutoras(instrutorasData);
         setAtribuicoes(atribuicoesData);
       } else {
-        Alert.alert('Erro', 'Não foi possível carregar as instrutoras');
+        Alert.alert('Erro', instrutorasResult.error || 'Não foi possível carregar as instrutoras');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão com o servidor');
@@ -167,20 +155,10 @@ export default function ListarInstrutorasScreen({ navigation }) {
 
   const confirmRemoveInstrutora = async (instrutoraId) => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
+      const endpoint = API_ENDPOINTS.INSTRUTORAS.DETAIL(instrutoraId);
+      const result = await deleteResource(endpoint);
 
-      const response = await fetch(
-        `http://192.168.1.114:8000/api/instrutoras/${instrutoraId}/`,
-        {
-          method: 'DELETE',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        }
-      );
-
-      if (response.ok) {
+      if (result.success) {
         // Atualizar estado local
         const updatedInstrutoras = instrutoras.filter((i) => i.id !== instrutoraId);
         const updatedAtribuicoes = atribuicoes.filter((a) => a.instrutora !== instrutoraId);
@@ -196,7 +174,7 @@ export default function ListarInstrutorasScreen({ navigation }) {
 
         Alert.alert('Sucesso!', 'Instrutora removida com sucesso');
       } else {
-        Alert.alert('Erro', 'Não foi possível remover a instrutora');
+        Alert.alert('Erro', result.error || 'Não foi possível remover a instrutora');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão com o servidor');

@@ -14,6 +14,8 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import { createResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function AdicionarInstrutoraScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme } = useTheme();
@@ -69,27 +71,16 @@ export default function AdicionarInstrutoraScreen({ navigation }) {
     setLoading(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
-      const response = await fetch('http://192.168.1.114:8000/api/instrutoras/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          first_name: firstName.trim(),
-          last_name: lastName.trim(),
-          email: email.toLowerCase().trim(),
-          cpf_cnpj: cpfLimpo,
-          password: password,
-          tipo: 'instrutora',
-        }),
+      const result = await createResource(API_ENDPOINTS.INSTRUTORAS.BASE, {
+        first_name: firstName.trim(),
+        last_name: lastName.trim(),
+        email: email.toLowerCase().trim(),
+        cpf_cnpj: cpfLimpo,
+        password: password,
+        tipo: 'instrutora',
       });
 
-      const data = await response.json();
-
-      if (response.ok) {
+      if (result.success) {
         Alert.alert(
           'Sucesso! 🎉',
           'Instrutora cadastrada com sucesso',
@@ -113,7 +104,7 @@ export default function AdicionarInstrutoraScreen({ navigation }) {
       } else {
         Alert.alert(
           'Erro',
-          data.message || data.error || 'Erro ao cadastrar instrutora'
+          result.error || 'Erro ao cadastrar instrutora'
         );
       }
     } catch (error) {

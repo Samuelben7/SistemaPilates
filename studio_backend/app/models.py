@@ -736,9 +736,13 @@ class AulaMinistrada(models.Model):
         self.valor_aula = self.matricula_plano.plano.valor_por_aula
         self.valor_base_aula_plano = self.matricula_plano.plano.valor_por_aula
 
-        # Buscar contrato ativo da instrutora
+        # Buscar o estúdio do plano
+        estudio = self.matricula_plano.plano.estudio
+
+        # Buscar contrato ativo da instrutora NO ESTÚDIO CORRETO
         contrato = ContratoInstrutora.objects.filter(
             instrutora=self.instrutora,
+            estudio=estudio,  # Filtrar pelo estúdio correto
             ativo=True,
             data_inicio__lte=self.data_aula
         ).filter(

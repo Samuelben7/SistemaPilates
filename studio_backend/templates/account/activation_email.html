@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ative sua conta - Seu Pilates</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background-color: #F5F5F5;
+            padding: 20px;
+            line-height: 1.6;
+        }
+
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+            background-color: #FFFFFF;
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+        }
+
+        .header {
+            background: linear-gradient(135deg, #007AFF 0%, #0051D5 100%);
+            padding: 40px 30px;
+            text-align: center;
+            color: #FFFFFF;
+        }
+
+        .header h1 {
+            font-size: 28px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+
+        .header p {
+            font-size: 16px;
+            opacity: 0.9;
+        }
+
+        .content {
+            padding: 40px 30px;
+        }
+
+        .greeting {
+            font-size: 18px;
+            color: #1C1C1E;
+            margin-bottom: 20px;
+            font-weight: 600;
+        }
+
+        .message {
+            font-size: 16px;
+            color: #48484A;
+            margin-bottom: 30px;
+            line-height: 1.8;
+        }
+
+        .cta-container {
+            text-align: center;
+            margin: 40px 0;
+        }
+
+        .cta-button {
+            display: inline-block;
+            padding: 16px 40px;
+            background: linear-gradient(135deg, #007AFF 0%, #0051D5 100%);
+            color: #FFFFFF;
+            text-decoration: none;
+            border-radius: 12px;
+            font-size: 16px;
+            font-weight: 600;
+            box-shadow: 0 4px 12px rgba(0, 122, 255, 0.3);
+            transition: all 0.3s ease;
+        }
+
+        .cta-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 16px rgba(0, 122, 255, 0.4);
+        }
+
+        .divider {
+            height: 1px;
+            background-color: #E5E5EA;
+            margin: 30px 0;
+        }
+
+        .alternative {
+            background-color: #F9F9F9;
+            padding: 20px;
+            border-radius: 12px;
+            margin: 20px 0;
+        }
+
+        .alternative p {
+            font-size: 14px;
+            color: #48484A;
+            margin-bottom: 10px;
+        }
+
+        .alternative a {
+            color: #007AFF;
+            word-break: break-all;
+            font-size: 13px;
+            text-decoration: none;
+        }
+
+        .footer {
+            background-color: #F9F9F9;
+            padding: 30px;
+            text-align: center;
+            border-top: 1px solid #E5E5EA;
+        }
+
+        .footer p {
+            font-size: 14px;
+            color: #8E8E93;
+            margin-bottom: 8px;
+        }
+
+        .footer .brand {
+            font-weight: 600;
+            color: #007AFF;
+        }
+
+        .info-box {
+            background-color: #E3F2FF;
+            border-left: 4px solid #007AFF;
+            padding: 16px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+
+        .info-box p {
+            font-size: 14px;
+            color: #1C1C1E;
+            margin: 0;
+        }
+
+        @media only screen and (max-width: 600px) {
+            body {
+                padding: 10px;
+            }
+
+            .header {
+                padding: 30px 20px;
+            }
+
+            .header h1 {
+                font-size: 24px;
+            }
+
+            .content {
+                padding: 30px 20px;
+            }
+
+            .cta-button {
+                padding: 14px 30px;
+                font-size: 15px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Bem-vindo(a)!</h1>
+            <p>Seu Pilates Studio</p>
+        </div>
+
+        <div class="content">
+            <div class="greeting">
+                Olá, {{ user.first_name|default:user.email }}!
+            </div>
+
+            <div class="message">
+                Estamos muito felizes em ter você conosco! Sua conta foi criada com sucesso e está quase pronta para uso.
+            </div>
+
+            <div class="info-box">
+                <p><strong>📧 Email:</strong> {{ user.email }}</p>
+            </div>
+
+            <div class="message">
+                Para começar a usar todos os recursos da plataforma, precisamos confirmar seu endereço de email.
+                É rápido e fácil - basta clicar no botão abaixo:
+            </div>
+
+            <div class="cta-container">
+                <a href="http://{{ domain }}/api/activate/{{ uid }}/{{ token }}/" class="cta-button">
+                    ✓ Ativar Minha Conta
+                </a>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="alternative">
+                <p><strong>Problemas com o botão?</strong></p>
+                <p>Copie e cole este link no seu navegador:</p>
+                <a href="http://{{ domain }}/api/activate/{{ uid }}/{{ token }}/">
+                    http://{{ domain }}/api/activate/{{ uid }}/{{ token }}/
+                </a>
+            </div>
+
+            <div class="message" style="margin-top: 30px; font-size: 14px; color: #8E8E93;">
+                <strong>⏰ Atenção:</strong> Este link é válido por 24 horas. Após esse período, será necessário solicitar um novo link de ativação.
+            </div>
+
+            <div class="message" style="margin-top: 20px; font-size: 14px; color: #8E8E93;">
+                Se você não criou uma conta em nossa plataforma, pode ignorar este email com segurança.
+            </div>
+        </div>
+
+        <div class="footer">
+            <p class="brand">Seu Pilates Studio</p>
+            <p>Transformando vidas através do movimento</p>
+            <p style="margin-top: 16px; font-size: 12px;">
+                © 2026 Seu Pilates. Todos os direitos reservados.
+            </p>
+        </div>
+    </div>
+</body>
+</html>

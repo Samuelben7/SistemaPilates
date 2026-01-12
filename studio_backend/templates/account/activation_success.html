@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conta Ativada - Seu Pilates</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background: linear-gradient(135deg, #007AFF 0%, #0051D5 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 500px;
+            width: 100%;
+            background-color: #FFFFFF;
+            border-radius: 24px;
+            overflow: hidden;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            animation: slideUp 0.6s ease-out;
+        }
+
+        @keyframes slideUp {
+            from {
+                opacity: 0;
+                transform: translateY(30px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .content {
+            padding: 60px 40px;
+            text-align: center;
+        }
+
+        .success-icon {
+            width: 120px;
+            height: 120px;
+            margin: 0 auto 30px;
+            background: linear-gradient(135deg, #34C759 0%, #30D158 100%);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            animation: scaleIn 0.5s ease-out 0.3s both;
+            box-shadow: 0 10px 30px rgba(52, 199, 89, 0.3);
+        }
+
+        @keyframes scaleIn {
+            from {
+                transform: scale(0);
+            }
+            to {
+                transform: scale(1);
+            }
+        }
+
+        .checkmark {
+            width: 60px;
+            height: 60px;
+            stroke: #FFFFFF;
+            stroke-width: 4;
+            stroke-linecap: round;
+            fill: none;
+            animation: drawCheck 0.5s ease-out 0.6s both;
+        }
+
+        @keyframes drawCheck {
+            0% {
+                stroke-dasharray: 0, 100;
+            }
+            100% {
+                stroke-dasharray: 100, 0;
+            }
+        }
+
+        h1 {
+            font-size: 32px;
+            color: #1C1C1E;
+            margin-bottom: 16px;
+            font-weight: 700;
+        }
+
+        .message {
+            font-size: 18px;
+            color: #48484A;
+            margin-bottom: 40px;
+            line-height: 1.6;
+        }
+
+        .info-box {
+            background-color: #F9F9F9;
+            padding: 24px;
+            border-radius: 16px;
+            margin-bottom: 30px;
+            text-align: left;
+        }
+
+        .info-box h3 {
+            font-size: 16px;
+            color: #1C1C1E;
+            margin-bottom: 12px;
+            font-weight: 600;
+        }
+
+        .info-item {
+            display: flex;
+            align-items: center;
+            padding: 12px 0;
+            border-bottom: 1px solid #E5E5EA;
+        }
+
+        .info-item:last-child {
+            border-bottom: none;
+        }
+
+        .info-item .icon {
+            font-size: 20px;
+            margin-right: 12px;
+            width: 24px;
+        }
+
+        .info-item .text {
+            font-size: 15px;
+            color: #48484A;
+        }
+
+        .cta-button {
+            display: inline-block;
+            padding: 16px 40px;
+            background: linear-gradient(135deg, #007AFF 0%, #0051D5 100%);
+            color: #FFFFFF;
+            text-decoration: none;
+            border-radius: 12px;
+            font-size: 16px;
+            font-weight: 600;
+            box-shadow: 0 4px 12px rgba(0, 122, 255, 0.3);
+            transition: all 0.3s ease;
+            margin-top: 10px;
+        }
+
+        .cta-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 16px rgba(0, 122, 255, 0.4);
+        }
+
+        .footer {
+            background-color: #F9F9F9;
+            padding: 24px;
+            text-align: center;
+            border-top: 1px solid #E5E5EA;
+        }
+
+        .footer p {
+            font-size: 14px;
+            color: #8E8E93;
+        }
+
+        @media only screen and (max-width: 600px) {
+            body {
+                padding: 10px;
+            }
+
+            .content {
+                padding: 40px 24px;
+            }
+
+            h1 {
+                font-size: 28px;
+            }
+
+            .message {
+                font-size: 16px;
+            }
+
+            .success-icon {
+                width: 100px;
+                height: 100px;
+            }
+
+            .checkmark {
+                width: 50px;
+                height: 50px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="content">
+            <div class="success-icon">
+                <svg class="checkmark" viewBox="0 0 52 52">
+                    <path d="M14 27l7.5 7.5L38 18"/>
+                </svg>
+            </div>
+
+            <h1>Conta Ativada!</h1>
+
+            <p class="message">
+                Parabéns! Sua conta foi ativada com sucesso e está pronta para uso.
+            </p>
+
+            <div class="info-box">
+                <h3>Próximos passos:</h3>
+                <div class="info-item">
+                    <span class="icon">📱</span>
+                    <span class="text">Abra o aplicativo Seu Pilates</span>
+                </div>
+                <div class="info-item">
+                    <span class="icon">🔐</span>
+                    <span class="text">Faça login com seu email e senha</span>
+                </div>
+                <div class="info-item">
+                    <span class="icon">✨</span>
+                    <span class="text">Comece a gerenciar suas aulas!</span>
+                </div>
+            </div>
+
+            <a href="#" class="cta-button" onclick="closeWindow()">
+                Fechar Página
+            </a>
+        </div>
+
+        <div class="footer">
+            <p><strong>Seu Pilates Studio</strong></p>
+            <p>Transformando vidas através do movimento</p>
+        </div>
+    </div>
+
+    <script>
+        function closeWindow() {
+            // Tenta fechar a janela/aba
+            window.close();
+
+            // Se não conseguir fechar (navegador bloqueia), mostra mensagem
+            setTimeout(function() {
+                alert('Você já pode fechar esta página e abrir o aplicativo!');
+            }, 100);
+
+            return false;
+        }
+
+        // Auto-close após 5 segundos (opcional)
+        setTimeout(function() {
+            const autoClose = confirm('Sua conta foi ativada! Deseja fechar esta página?');
+            if (autoClose) {
+                window.close();
+            }
+        }, 5000);
+    </script>
+</body>
+</html>
