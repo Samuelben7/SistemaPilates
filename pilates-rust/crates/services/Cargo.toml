@@ -1,0 +1,29 @@
+[package]
+name = "services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pilates_core = { path = "../core" }
+db = { path = "../db" }
+auth = { path = "../auth" }
+cache = { path = "../cache" }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+rust_decimal = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+validator = { workspace = true }
+sanitize-filename = { workspace = true }
+rand = { workspace = true }
+
+[dev-dependencies]
+rust_decimal_macros = "1"

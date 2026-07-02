@@ -1,0 +1,24 @@
+[Unit]
+Description=Pilates Rust Worker (apalis queue processor)
+After=network.target postgresql.service redis-server.service
+Requires=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=pilates
+Group=pilates
+WorkingDirectory=/opt/pilates
+EnvironmentFile=/opt/pilates/config/.env
+ExecStart=/opt/pilates/bin/pilates-worker
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/pilates/media /opt/pilates/logs
+PrivateTmp=true
+StandardOutput=append:/opt/pilates/logs/pilates-worker.log
+StandardError=append:/opt/pilates/logs/pilates-worker.error.log
+
+[Install]
+WantedBy=multi-user.target

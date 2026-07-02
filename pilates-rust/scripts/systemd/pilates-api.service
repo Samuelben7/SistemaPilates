@@ -1,0 +1,36 @@
+[Unit]
+Description=Pilates Rust API (HTTP)
+After=network.target postgresql.service redis-server.service
+Requires=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=pilates
+Group=pilates
+WorkingDirectory=/opt/pilates
+EnvironmentFile=/opt/pilates/config/.env
+ExecStart=/opt/pilates/bin/pilates-api
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/pilates/media /opt/pilates/logs
+PrivateTmp=true
+StandardOutput=append:/opt/pilates/logs/pilates-api.log
+StandardError=append:/opt/pilates/logs/pilates-api.error.log
+
+# Hardening adicional
+CapabilityBoundingSet=
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

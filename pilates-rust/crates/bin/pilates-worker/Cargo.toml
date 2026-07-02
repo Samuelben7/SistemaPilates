@@ -1,0 +1,24 @@
+[package]
+name = "pilates-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pilates-worker"
+path = "src/main.rs"
+
+[dependencies]
+pilates_core = { path = "../../core" }
+db = { path = "../../db" }
+auth = { path = "../../auth" }
+cache = { path = "../../cache" }
+services = { path = "../../services" }
+tasks = { path = "../../tasks" }
+tokio = { workspace = true }
+apalis = { workspace = true }
+apalis-redis = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+dotenvy = { workspace = true }
+anyhow = { workspace = true }

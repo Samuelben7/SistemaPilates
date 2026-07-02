@@ -1,0 +1,19 @@
+# Build configuration for the workspace
+# See https://doc.rust-lang.org/cargo/reference/config.html
+
+# Native dev (host target). Para release-musl, instale o toolchain e use:
+#   cargo build --release --target x86_64-unknown-linux-musl
+# Para CI, este config será sobrescrito via env CARGO_BUILD_TARGET
+
+[net]
+git-fetch-with-cli = true
+
+# Profile release: LTO fat + strip + panic=abort → binário ~10-15MB
+# (definido no [profile.release] do Cargo.toml raiz)
+
+# Para ativar musl localmente, instale:
+#   rustup target add x86_64-unknown-linux-musl
+#   sudo apt install musl-tools
+# e remova o comentario abaixo:
+# [build]
+# target = "x86_64-unknown-linux-musl"
