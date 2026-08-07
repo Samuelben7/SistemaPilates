@@ -6,37 +6,35 @@ import {
   Image,
   ActivityIndicator,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-
-const API_URL = 'http://192.168.1.114:8000/api';
+import { useTheme } from '../../contexts/ThemeContext';
+import { BRAND } from '../glass/palette';
+import { fetchList } from '../../services/apiService';
 
 export default function AniversariantesCard({ theme, refreshTrigger }) {
+  const { isDarkMode } = useTheme();
+  // Vidro roxo só no escuro; no claro mantém o card sólido original.
+  const cardStyle = isDarkMode
+    ? {
+        backgroundColor: 'rgba(255,255,255,0.07)',
+        borderWidth: 1,
+        borderColor: 'rgba(168,85,247,0.28)',
+      }
+    : { backgroundColor: theme.card };
+  const accent = isDarkMode ? BRAND.glow : theme.primary;
   const [loading, setLoading] = useState(true);
   const [aniversariantes, setAniversariantes] = useState([]);
   const [aniversariosMatricula, setAniversariosMatricula] = useState([]);
 
   const fetchAniversarios = useCallback(async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      if (!token) {
-        console.log('Token nao encontrado');
-        setLoading(false);
-        return;
-      }
+      const result = await fetchList('/aniversarios/');
 
-      const response = await fetch(`${API_URL}/aniversarios/`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
+      if (result.success) {
+        const data = result.data;
         setAniversariantes(data.aniversariantes || []);
         setAniversariosMatricula(data.aniversarios_matricula || []);
       } else {
-        console.log('Erro ao buscar aniversarios:', response.status);
+        console.log('Erro ao buscar aniversarios:', result.statusCode);
       }
     } catch (error) {
       console.error('Erro ao buscar aniversarios:', error);
@@ -59,7 +57,7 @@ export default function AniversariantesCard({ theme, refreshTrigger }) {
 
   const renderPessoa = (pessoa, index, total, isMatricula = false) => (
     <View
-      key={pessoa.id || index}
+      key={`${isMatricula ? 'm' : 'a'}-${pessoa.id ?? 'x'}-${index}`}
       style={[
         styles.listItem,
         {
@@ -71,7 +69,7 @@ export default function AniversariantesCard({ theme, refreshTrigger }) {
       {pessoa.foto_url ? (
         <Image source={{ uri: pessoa.foto_url }} style={styles.avatarImage} />
       ) : (
-        <View style={[styles.avatarPlaceholder, { backgroundColor: isMatricula ? theme.accent : theme.primary }]}>
+        <View style={[styles.avatarPlaceholder, { backgroundColor: isMatricula ? theme.accent : accent }]}>
           <Text style={styles.avatarInitial}>
             {pessoa.nome?.[0]?.toUpperCase() || '?'}
           </Text>
@@ -94,18 +92,18 @@ export default function AniversariantesCard({ theme, refreshTrigger }) {
   return (
     <>
       {/* Card de Aniversariantes do Dia */}
-      <View style={[styles.card, { backgroundColor: theme.card }]}>
+      <View style={[styles.card, cardStyle]}>
         <View style={styles.cardHeader}>
           <Text style={[styles.cardTitle, { color: theme.text }]}>
             Aniversariantes do Dia
           </Text>
-          <View style={[styles.badge, { backgroundColor: theme.primary }]}>
+          <View style={[styles.badge, { backgroundColor: accent }]}>
             <Text style={styles.badgeText}>{aniversariantes.length}</Text>
           </View>
         </View>
 
         {loading ? (
-          <ActivityIndicator size="small" color={theme.primary} style={{ paddingVertical: 20 }} />
+          <ActivityIndicator size="small" color={accent} style={{ paddingVertical: 20 }} />
         ) : aniversariantes.length > 0 ? (
           aniversariantes.map((pessoa, index) =>
             renderPessoa(pessoa, index, aniversariantes.length, false)
@@ -118,7 +116,7 @@ export default function AniversariantesCard({ theme, refreshTrigger }) {
       </View>
 
       {/* Card de Aniversario de Matricula */}
-      <View style={[styles.card, { backgroundColor: theme.card }]}>
+      <View style={[styles.card, cardStyle]}>
         <View style={styles.cardHeader}>
           <Text style={[styles.cardTitle, { color: theme.text }]}>
             Aniversario de Matricula

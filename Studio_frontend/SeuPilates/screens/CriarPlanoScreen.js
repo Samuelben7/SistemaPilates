@@ -13,6 +13,9 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
+import { createResource, patchResource, fetchDetail } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function CriarPlanoScreen({ route, navigation }) {
   const planoId = route.params?.planoId; // Se existe, é edição
@@ -42,8 +45,6 @@ export default function CriarPlanoScreen({ route, navigation }) {
     placeholder: '#8e8e93',
   };
 
-  const API_URL = 'http://192.168.1.114:8000/api';
-
   useEffect(() => {
     if (isEditing) {
       loadPlano();
@@ -53,16 +54,10 @@ export default function CriarPlanoScreen({ route, navigation }) {
   const loadPlano = async () => {
     setLoading(true);
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      const response = await fetch(`${API_URL}/planos/${planoId}/`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const result = await fetchDetail(API_ENDPOINTS.PLANOS.DETAIL(planoId));
 
-      if (response.ok) {
-        const data = await response.json();
+      if (result.success) {
+        const data = result.data;
         setNome(data.nome);
         setTipo(data.tipo);
         setPeriodicidade(data.periodicidade);
@@ -108,9 +103,8 @@ export default function CriarPlanoScreen({ route, navigation }) {
     setSaving(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
       const body = {
+        estudio_id: parseInt(await AsyncStorage.getItem('@estudioId'), 10),
         nome: nome.trim(),
         tipo,
         periodicidade,
@@ -125,30 +119,19 @@ export default function CriarPlanoScreen({ route, navigation }) {
         body.quantidade_aulas = parseInt(quantidadeAulas);
       }
 
-      const url = isEditing
-        ? `${API_URL}/planos/${planoId}/`
-        : `${API_URL}/planos/`;
+      const result = isEditing
+        ? await patchResource(API_ENDPOINTS.PLANOS.DETAIL(planoId), body)
+        : await createResource(API_ENDPOINTS.PLANOS.BASE, body);
 
-      const method = isEditing ? 'PUT' : 'POST';
-
-      const response = await fetch(url, {
-        method,
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
-
-      if (response.ok) {
+      if (result.success) {
+        await AsyncStorage.setItem('@planos_needs_sync', 'true');
         Alert.alert(
           'Sucesso! 🎉',
           `Plano ${isEditing ? 'atualizado' : 'criado'} com sucesso`,
           [{ text: 'OK', onPress: () => navigation.goBack() }]
         );
       } else {
-        const error = await response.json();
-        Alert.alert('Erro', JSON.stringify(error));
+        Alert.alert('Erro', result.error || 'Falha ao salvar plano');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha ao salvar plano');
@@ -194,6 +177,7 @@ export default function CriarPlanoScreen({ route, navigation }) {
   if (loading) {
     return (
       <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
@@ -207,6 +191,7 @@ export default function CriarPlanoScreen({ route, navigation }) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}

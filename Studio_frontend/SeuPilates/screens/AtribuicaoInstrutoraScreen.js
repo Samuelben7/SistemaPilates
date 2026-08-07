@@ -7,13 +7,17 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
-  Image,
   RefreshControl,
   Modal,
 } from 'react-native';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
+import { fetchList, fetchDetail, createResource, deleteResource } from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
   const { instrutoraId } = route.params;
@@ -39,74 +43,55 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
     success: '#34c759',
   };
 
-  const API_URL = 'http://192.168.1.114:8000/api';
-
   useEffect(() => {
     loadData();
   }, []);
 
   const loadData = async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
-      // Carregar dados da instrutora
-      const instrutoraRes = await fetch(`${API_URL}/instrutoras/${instrutoraId}/`, {
-        headers: { 
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!instrutoraRes.ok) {
+      const instrutoraResult = await fetchDetail(API_ENDPOINTS.INSTRUTORAS.DETAIL(instrutoraId));
+      if (!instrutoraResult.success) {
         throw new Error('Erro ao carregar instrutora');
       }
-
-      const instrutoraData = await instrutoraRes.json();
+      const instrutoraData = instrutoraResult.data;
       setInstrutora(instrutoraData);
 
-      // Carregar dias disponíveis do estúdio (CORRIGIDO: dias_disponiveis com underscore)
-      const diasRes = await fetch(`${API_URL}/dias_disponiveis/`, {
-        headers: { 
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!diasRes.ok) {
-        console.error('Erro ao carregar dias:', diasRes.status);
+      const diasResult = await fetchList('/dias_disponiveis/');
+      if (!diasResult.success) {
+        console.error('Erro ao carregar dias:', diasResult.statusCode);
         throw new Error('Erro ao carregar dias disponíveis');
       }
-
-      const diasData = await diasRes.json();
+      const diasData = diasResult.data;
       setDiasDisponiveis(diasData);
 
-      // Carregar horários disponíveis (CORRIGIDO: horarios_disponiveis com underscore)
-      const horariosRes = await fetch(`${API_URL}/horarios_disponiveis/`, {
-        headers: { 
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!horariosRes.ok) {
-        console.error('Erro ao carregar horários:', horariosRes.status);
+      const horariosResult = await fetchList('/horarios_disponiveis/');
+      if (!horariosResult.success) {
+        console.error('Erro ao carregar horários:', horariosResult.statusCode);
         throw new Error('Erro ao carregar horários disponíveis');
       }
-
-      const horariosData = await horariosRes.json();
+      const horariosData = horariosResult.data;
       setHorariosDisponiveis(horariosData);
 
-      // Carregar atribuições existentes da instrutora (CORRIGIDO: atribuicoes_instrutoras com underscore)
-      const atribuicoesRes = await fetch(`${API_URL}/atribuicoes_instrutoras/?instrutora=${instrutoraId}`, {
-        headers: { 
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
+      const atribuicoesResult = await fetchList(
+        API_ENDPOINTS.ATRIBUICOES.BASE,
+        { instrutora: instrutoraId }
+      );
 
-      if (atribuicoesRes.ok) {
-        const atribuicoesData = await atribuicoesRes.json();
+      if (atribuicoesResult.success) {
+        const atribuicoesData = atribuicoesResult.data;
         setAtribuicoesExistentes(atribuicoesData);
+
+        if (modalVisible && selectedDia) {
+          const horariosDoDia = horariosData.filter(h => h.dia === selectedDia.id);
+          setHorariosParaAtribuir(
+            horariosDoDia.map(h => ({
+              ...h,
+              jaAtribuido: atribuicoesData.some(
+                a => a.horario === h.id && a.instrutora === instrutoraId
+              ),
+            }))
+          );
+        }
       } else {
         setAtribuicoesExistentes([]);
       }
@@ -160,29 +145,19 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
     } else {
       // Adicionar atribuição
       try {
-        const token = await AsyncStorage.getItem('@accessToken');
-
-        const response = await fetch(`${API_URL}/atribuicoes_instrutoras/`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            instrutora: instrutoraId,
-            horario: horario.id,
-          }),
+        const result = await createResource(API_ENDPOINTS.ATRIBUICOES.BASE, {
+          instrutora: instrutoraId,
+          horario: horario.id,
         });
 
-        if (response.ok) {
-          // Marcar cache como desatualizado para a tela de listagem
+        if (result.success) {
           await AsyncStorage.setItem('@cache_needs_update', 'true');
-          Alert.alert('Sucesso!', 'Horário atribuído com sucesso');
+          await AsyncStorage.setItem('@instrutoras_needs_sync', 'true');
+          console.log('🚩 Flag de sincronização de instrutoras marcada (horário atribuído)');
+
           loadData();
-          setModalVisible(false);
         } else {
-          const error = await response.json();
-          Alert.alert('Erro', error.detail || 'Não foi possível atribuir o horário');
+          Alert.alert('Erro', result.error || 'Não foi possível atribuir o horário');
         }
       } catch (error) {
         Alert.alert('Erro', 'Falha de conexão');
@@ -193,34 +168,24 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
 
   const removerAtribuicao = async (horario) => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
-      // Encontrar a atribuição DESTA INSTRUTORA
       const atribuicao = atribuicoesExistentes.find(
         atrib => atrib.horario === horario.id && atrib.instrutora === instrutoraId
       );
 
       if (!atribuicao) return;
 
-      const response = await fetch(
-        `${API_URL}/atribuicoes_instrutoras/${atribuicao.id}/`,
-        {
-          method: 'DELETE',
-          headers: { 
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        }
-      );
+      const result = await deleteResource(API_ENDPOINTS.ATRIBUICOES.DETAIL(atribuicao.id));
 
-      if (response.ok) {
-        // Marcar cache como desatualizado para a tela de listagem
+      if (result.success) {
         await AsyncStorage.setItem('@cache_needs_update', 'true');
+        await AsyncStorage.setItem('@instrutoras_needs_sync', 'true');
+        console.log('🚩 Flag de sincronização de instrutoras marcada (horário removido)');
+
         Alert.alert('Sucesso!', 'Horário removido da agenda');
         loadData();
         setModalVisible(false);
       } else {
-        Alert.alert('Erro', 'Não foi possível remover o horário');
+        Alert.alert('Erro', result.error || 'Não foi possível remover o horário');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão');
@@ -246,10 +211,34 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
     return (
       <TouchableOpacity
         key={dia.id}
-        style={[styles.diaCard, { backgroundColor: theme.card }]}
+        style={styles.diaCard}
         onPress={() => openModalParaDia(dia)}
         activeOpacity={0.7}
       >
+        {/* Fundo "vidro fosco" roxo com leve reflexo de cima. */}
+        <LinearGradient
+          colors={[
+            isDarkMode ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.10)',
+            isDarkMode ? 'rgba(139,61,255,0.10)' : 'rgba(139,61,255,0.04)',
+            isDarkMode ? 'rgba(99,42,176,0.18)' : 'rgba(168,85,247,0.08)',
+          ]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+        {/* Borda sutil pra dar o "frame" do vidro. */}
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              borderRadius: 16,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: isDarkMode ? 'rgba(168,85,247,0.40)' : 'rgba(168,85,247,0.20)',
+            },
+          ]}
+          pointerEvents="none"
+        />
         <View style={styles.diaHeader}>
           <View>
             <Text style={[styles.diaNome, { color: theme.text }]}>
@@ -259,7 +248,7 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
               {atribuidos} de {total} horários atribuídos
             </Text>
           </View>
-          
+
           {atribuidos > 0 && (
             <View style={[styles.badge, { backgroundColor: theme.success + '20' }]}>
               <Text style={[styles.badgeText, { color: theme.success }]}>
@@ -284,7 +273,11 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
           </View>
         )}
 
-        <TouchableOpacity style={styles.configButton}>
+        <TouchableOpacity
+          style={styles.configButton}
+          onPress={() => openModalParaDia(dia)}
+          activeOpacity={0.6}
+        >
           <Text style={[styles.configButtonText, { color: theme.primary }]}>
             ⚙️ Configurar
           </Text>
@@ -294,19 +287,49 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
   };
 
   const renderHorarioItem = (horario) => {
+    const atrib = !!horario.jaAtribuido;
     return (
       <TouchableOpacity
         key={horario.id}
         style={[
           styles.horarioItem,
-          {
-            backgroundColor: horario.jaAtribuido ? theme.success + '15' : theme.card,
-            borderColor: horario.jaAtribuido ? theme.success : theme.border,
-          },
+          { borderColor: atrib ? theme.success : 'transparent' },
         ]}
         onPress={() => handleAtribuirHorario(horario)}
         activeOpacity={0.7}
       >
+        {/* Fundo "vidro fosco" — roxo neutro p/ não atribuído, verde
+            (translúcido) p/ já atribuído. Leve reflexo de cima. */}
+        <LinearGradient
+          colors={
+            atrib
+              ? [
+                  isDarkMode ? 'rgba(48,209,88,0.22)' : 'rgba(48,209,88,0.18)',
+                  isDarkMode ? 'rgba(48,209,88,0.10)' : 'rgba(48,209,88,0.08)',
+                ]
+              : [
+                  isDarkMode ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.7)',
+                  isDarkMode ? 'rgba(139,61,255,0.10)' : 'rgba(168,85,247,0.04)',
+                ]
+          }
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              borderRadius: 12,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: atrib
+                ? 'rgba(48,209,88,0.50)'
+                : (isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)'),
+            },
+          ]}
+          pointerEvents="none"
+        />
         <View style={styles.horarioInfo}>
           <Text style={[styles.horarioTime, { color: theme.text }]}>
             🕐 {horario.horario_str}
@@ -320,12 +343,14 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
           style={[
             styles.checkButton,
             {
-              backgroundColor: horario.jaAtribuido ? theme.success : theme.border,
+              backgroundColor: atrib ? theme.success : 'transparent',
+              borderColor: atrib ? theme.success : (isDarkMode ? 'rgba(168,85,247,0.30)' : theme.border),
+              borderWidth: atrib ? 0 : 1,
             },
           ]}
         >
           <Text style={styles.checkIcon}>
-            {horario.jaAtribuido ? '✓' : ''}
+            {atrib ? '✓' : ''}
           </Text>
         </View>
       </TouchableOpacity>
@@ -335,6 +360,7 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
   if (loading) {
     return (
       <View style={[styles.container, { backgroundColor: theme.background }]}>
+        {isDarkMode && <AuroraLayer />}
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
@@ -349,6 +375,7 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
   if (!instrutora) {
     return (
       <View style={[styles.container, { backgroundColor: theme.background }]}>
+        {isDarkMode && <AuroraLayer />}
         <Text style={[styles.errorText, { color: theme.danger }]}>
           Erro ao carregar instrutora
         </Text>
@@ -365,6 +392,7 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}
@@ -399,7 +427,31 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
         }
       >
         {/* Card da Instrutora */}
-        <View style={[styles.instrutoraCard, { backgroundColor: theme.card }]}>
+        <View style={styles.instrutoraCard}>
+          {/* Fundo "vidro fosco" roxo com leve reflexo de cima. */}
+          <LinearGradient
+            colors={[
+              isDarkMode ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.10)',
+              isDarkMode ? 'rgba(139,61,255,0.10)' : 'rgba(139,61,255,0.04)',
+              isDarkMode ? 'rgba(99,42,176,0.18)' : 'rgba(168,85,247,0.08)',
+            ]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
+          {/* Borda sutil pra dar o "frame" do vidro. */}
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                borderRadius: 16,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: isDarkMode ? 'rgba(168,85,247,0.40)' : 'rgba(168,85,247,0.20)',
+              },
+            ]}
+            pointerEvents="none"
+          />
           <View style={styles.instrutoraHeader}>
             {instrutora.foto_perfil_url ? (
               <Image
@@ -424,7 +476,29 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
 
           {/* Estatísticas */}
           <View style={styles.statsContainer}>
-            <View style={[styles.statBox, { backgroundColor: theme.background }]}>
+            <View style={styles.statBox}>
+              {/* Overlay vidro fosco por trás do statBox 1 (Horários). */}
+              <LinearGradient
+                colors={[
+                  isDarkMode ? 'rgba(168,85,247,0.20)' : 'rgba(255,255,255,0.6)',
+                  isDarkMode ? 'rgba(139,61,255,0.08)' : 'rgba(168,85,247,0.04)',
+                ]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    borderRadius: 12,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDarkMode ? 'rgba(168,85,247,0.35)' : 'rgba(0,0,0,0.08)',
+                  },
+                ]}
+                pointerEvents="none"
+              />
               <Text style={[styles.statNumber, { color: theme.primary }]}>
                 {totalHorariosAtribuidos}
               </Text>
@@ -433,7 +507,29 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
               </Text>
             </View>
 
-            <View style={[styles.statBox, { backgroundColor: theme.background }]}>
+            <View style={styles.statBox}>
+              {/* Overlay vidro fosco — verde translúcido (Dias ativos). */}
+              <LinearGradient
+                colors={[
+                  isDarkMode ? 'rgba(48,209,88,0.20)' : 'rgba(48,209,88,0.16)',
+                  isDarkMode ? 'rgba(48,209,88,0.08)' : 'rgba(48,209,88,0.06)',
+                ]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    borderRadius: 12,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDarkMode ? 'rgba(48,209,88,0.40)' : 'rgba(48,209,88,0.20)',
+                  },
+                ]}
+                pointerEvents="none"
+              />
               <Text style={[styles.statNumber, { color: theme.success }]}>
                 {diasDisponiveis.filter(d => getDiaAtribuicoes(d.id).atribuidos > 0).length}
               </Text>
@@ -442,7 +538,29 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
               </Text>
             </View>
 
-            <View style={[styles.statBox, { backgroundColor: theme.background }]}>
+            <View style={styles.statBox}>
+              {/* Overlay vidro fosco — laranja translúcido (Disponíveis). */}
+              <LinearGradient
+                colors={[
+                  isDarkMode ? 'rgba(255,159,10,0.20)' : 'rgba(255,149,0,0.16)',
+                  isDarkMode ? 'rgba(255,159,10,0.08)' : 'rgba(255,149,0,0.06)',
+                ]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    borderRadius: 12,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDarkMode ? 'rgba(255,159,10,0.40)' : 'rgba(255,149,0,0.20)',
+                  },
+                ]}
+                pointerEvents="none"
+              />
               <Text style={[styles.statNumber, { color: theme.warning }]}>
                 {horariosDisponiveis.length - totalHorariosAtribuidos}
               </Text>
@@ -483,7 +601,7 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
         onRequestClose={() => setModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+          <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
             {/* Header do Modal */}
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: theme.text }]}>
@@ -593,6 +711,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 20,
     marginBottom: 24,
+    overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
@@ -652,6 +771,7 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 12,
     marginHorizontal: 4,
+    overflow: 'hidden',
   },
 
   statNumber: {
@@ -674,6 +794,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     marginBottom: 12,
+    overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
@@ -800,7 +921,7 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 12,
     marginBottom: 8,
-    borderWidth: 2,
+    overflow: 'hidden',
   },
 
   horarioInfo: {
