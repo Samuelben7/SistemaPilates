@@ -1,67 +1,1138 @@
 //! Router principal — montado no `pilates-api/src/main.rs`.
 
 use axum::{
-    routing::{get, post},
+    extract::{Path, Request, State},
+    http::Method,
+    middleware::{self, Next},
+    response::Response,
+    routing::{delete, get, post},
     Router,
 };
 
 pub fn build_router(state: crate::state::AppState) -> Router {
-    Router::new().nest("/api", api_routes()).with_state(state)
+    let mut router = api_routes();
+    let debug_routes_enabled = std::env::var("ENABLE_DEBUG_ROUTES")
+        .map(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
+    if debug_routes_enabled {
+        tracing::warn!("Rotas de debug habilitadas");
+        router = router.route("/api/test/{id}", get(test_path));
+    }
+
+    router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            invalidate_cache_after_write,
+        ))
+        .with_state(state)
 }
 
+/// Invalida caches de leitura após qualquer escrita bem-sucedida.
+/// Hoje o histórico é o principal cache de listagem; a invalidação é
+/// best-effort para não bloquear a resposta em caso de Redis indisponível.
+async fn invalidate_cache_after_write(
+    State(state): State<crate::state::AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().clone();
+    let response = next.run(req).await;
+
+    if matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && response.status().is_success()
+    {
+        if let Err(e) = state.cache.invalidate_pattern("hist:*").await {
+            tracing::warn!("[CACHE] invalidação pós-escrita falhou: {e}");
+        }
+    }
+
+    response
+}
+
+/// Declara cada rota em UMA forma canônica (sem slash final).
+/// O `with_trailing_slash` registra a MESMA rota com `/` final também,
+/// para compatibilidade com o Django (que devolve `/login/` etc).
 fn api_routes() -> Router<crate::state::AppState> {
     Router::new()
-        // === AUTH (Fase 2) ===
-        .route("/login", post(crate::handlers::auth::login))
-        .route("/register", post(crate::handlers::auth::register))
-        .route("/refresh", post(crate::handlers::auth::refresh))
-        .route("/logout", post(crate::handlers::auth::logout))
-        // === PLANOS (Fase 3) ===
-        .route("/planos", get(crate::handlers::planos::list).post(crate::handlers::planos::create))
+        // === HEALTH ===
+        .route("/api/health", get(crate::handlers::health::health))
+        // === PUSH NOTIFICATIONS ===
+        .route("/api/push/register", post(crate::handlers::push::register))
+        .route("/api/push/register/", post(crate::handlers::push::register))
+        // === AUTH (Fase 2) — registrada com E sem trailing-slash ===
+        .route("/api/login", post(crate::handlers::auth::login))
+        .route("/api/login/", post(crate::handlers::auth::login))
+        .route("/api/register", post(crate::handlers::auth::register))
+        .route("/api/register/", post(crate::handlers::auth::register))
+        .route("/api/refresh", post(crate::handlers::auth::refresh))
+        .route("/api/refresh/", post(crate::handlers::auth::refresh))
+        .route("/api/logout", post(crate::handlers::auth::logout))
+        .route("/api/logout/", post(crate::handlers::auth::logout))
+        // === ESTUDIOS ===
         .route(
-            "/planos/{id}",
+            "/api/estudios",
+            get(crate::handlers::estudios::list).post(crate::handlers::estudios::create),
+        )
+        .route(
+            "/api/estudios/",
+            get(crate::handlers::estudios::list).post(crate::handlers::estudios::create),
+        )
+        .route(
+            "/api/estudios/{id}",
+            get(crate::handlers::estudios::retrieve)
+                .patch(crate::handlers::estudios::patch)
+                .delete(crate::handlers::estudios::delete),
+        )
+        .route(
+            "/api/estudios/{id}/identidade",
+            axum::routing::patch(crate::handlers::estudios::patch_identidade),
+        )
+        .route(
+            "/api/estudios/{id}/",
+            get(crate::handlers::estudios::retrieve)
+                .patch(crate::handlers::estudios::patch)
+                .delete(crate::handlers::estudios::delete),
+        )
+        .route(
+            "/api/estudios/{id}/notif-config",
+            get(crate::handlers::estudios::get_notif_config)
+                .patch(crate::handlers::estudios::patch_notif_config),
+        )
+        .route(
+            "/api/estudios/{id}/notif-config/",
+            get(crate::handlers::estudios::get_notif_config)
+                .patch(crate::handlers::estudios::patch_notif_config),
+        )
+        // === USUÁRIOS (perfil) ===
+        .route(
+            "/api/usuarios/{id}",
+            axum::routing::patch(crate::handlers::usuarios::patch),
+        )
+        .route(
+            "/api/usuarios/{id}/",
+            axum::routing::patch(crate::handlers::usuarios::patch),
+        )
+        .route(
+            "/api/usuarios/{id}/foto",
+            axum::routing::post(crate::handlers::usuarios::upload_foto),
+        )
+        .route(
+            "/api/usuarios/{id}/foto/",
+            axum::routing::post(crate::handlers::usuarios::upload_foto),
+        )
+        // === INSTRUTORAS + actions ===
+        .route(
+            "/api/instrutoras/{id}/agenda_completa",
+            get(crate::handlers::instrutoras::agenda_completa),
+        )
+        .route(
+            "/api/instrutoras/{id}/agenda_completa/",
+            get(crate::handlers::instrutoras::agenda_completa),
+        )
+        .route(
+            "/api/instrutoras/{id}/alunos",
+            get(crate::handlers::instrutoras::alunos),
+        )
+        .route(
+            "/api/instrutoras/{id}/alunos/",
+            get(crate::handlers::instrutoras::alunos),
+        )
+        .route(
+            "/api/instrutoras/{id}",
+            get(crate::handlers::instrutoras::retrieve)
+                .delete(crate::handlers::instrutoras::delete),
+        )
+        .route(
+            "/api/instrutoras/{id}/",
+            get(crate::handlers::instrutoras::retrieve)
+                .delete(crate::handlers::instrutoras::delete),
+        )
+        .route(
+            "/api/instrutoras",
+            get(crate::handlers::instrutoras::list).post(crate::handlers::instrutoras::create),
+        )
+        .route(
+            "/api/instrutoras/",
+            get(crate::handlers::instrutoras::list).post(crate::handlers::instrutoras::create),
+        )
+        .route(
+            "/api/instrutoras/meu-resumo",
+            get(crate::handlers::instrutoras::meu_resumo),
+        )
+        .route(
+            "/api/instrutoras/meu-resumo/",
+            get(crate::handlers::instrutoras::meu_resumo),
+        )
+        // === RBAC: permissões e regras do estúdio ===
+        .route(
+            "/api/instrutoras/{id}/permissao",
+            axum::routing::patch(crate::handlers::permissoes::set_permissao_matricula),
+        )
+        .route(
+            "/api/instrutoras/{id}/permissao/",
+            axum::routing::patch(crate::handlers::permissoes::set_permissao_matricula),
+        )
+        .route(
+            "/api/estudios/{id}/permissoes",
+            get(crate::handlers::permissoes::list_permissoes),
+        )
+        .route(
+            "/api/estudios/{id}/permissoes/",
+            get(crate::handlers::permissoes::list_permissoes),
+        )
+        .route(
+            "/api/estudios/{id}/regras",
+            get(crate::handlers::permissoes::get_regras)
+                .patch(crate::handlers::permissoes::set_regras),
+        )
+        .route(
+            "/api/estudios/{id}/regras/",
+            get(crate::handlers::permissoes::get_regras)
+                .patch(crate::handlers::permissoes::set_regras),
+        )
+        // === ALUNOS + actions ===
+        .route(
+            "/api/alunos/pendentes-evolucao",
+            get(crate::handlers::alunos::pendentes_evolucao),
+        )
+        .route(
+            "/api/alunos/pendentes-evolucao/",
+            get(crate::handlers::alunos::pendentes_evolucao),
+        )
+        .route(
+            "/api/alunos/{id}/horarios",
+            get(crate::handlers::alunos::horarios),
+        )
+        .route(
+            "/api/alunos/{id}/horarios/",
+            get(crate::handlers::alunos::horarios),
+        )
+        .route(
+            "/api/alunos/{id}",
+            get(crate::handlers::alunos::retrieve).delete(crate::handlers::alunos::delete),
+        )
+        .route(
+            "/api/alunos/{id}/",
+            get(crate::handlers::alunos::retrieve).delete(crate::handlers::alunos::delete),
+        )
+        .route(
+            "/api/alunos",
+            get(crate::handlers::alunos::list).post(crate::handlers::alunos::create),
+        )
+        .route(
+            "/api/alunos/",
+            get(crate::handlers::alunos::list).post(crate::handlers::alunos::create),
+        )
+        // === PAINEL DO ALUNO (auto-atendimento) ===
+        .route(
+            "/api/alunos/{id}/painel",
+            get(crate::handlers::aluno_painel::painel),
+        )
+        .route(
+            "/api/alunos/{id}/painel/",
+            get(crate::handlers::aluno_painel::painel),
+        )
+        .route(
+            "/api/alunos/{id}/presenca",
+            axum::routing::post(crate::handlers::aluno_painel::presenca),
+        )
+        .route(
+            "/api/alunos/{id}/presenca/",
+            axum::routing::post(crate::handlers::aluno_painel::presenca),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes",
+            get(crate::handlers::aluno_painel::reposicao_creditos),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/",
+            get(crate::handlers::aluno_painel::reposicao_creditos),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/faltas",
+            get(crate::handlers::aluno_painel::reposicao_faltas),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/faltas/",
+            get(crate::handlers::aluno_painel::reposicao_faltas),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/credito",
+            axum::routing::post(crate::handlers::aluno_painel::dar_credito_falta),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/credito/",
+            axum::routing::post(crate::handlers::aluno_painel::dar_credito_falta),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/horarios",
+            get(crate::handlers::aluno_painel::reposicao_horarios),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/horarios/",
+            get(crate::handlers::aluno_painel::reposicao_horarios),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/agendar",
+            axum::routing::post(crate::handlers::aluno_painel::reposicao_agendar),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/agendar/",
+            axum::routing::post(crate::handlers::aluno_painel::reposicao_agendar),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/{aula_id}/cancelar",
+            axum::routing::post(crate::handlers::aluno_painel::cancelar_reposicao),
+        )
+        .route(
+            "/api/alunos/{id}/reposicoes/{aula_id}/cancelar/",
+            axum::routing::post(crate::handlers::aluno_painel::cancelar_reposicao),
+        )
+        // === SUBSTITUIÇÕES entre instrutoras ===
+        .route(
+            "/api/substituicoes",
+            get(crate::handlers::substituicoes::listar).post(crate::handlers::substituicoes::criar),
+        )
+        .route(
+            "/api/substituicoes/",
+            get(crate::handlers::substituicoes::listar).post(crate::handlers::substituicoes::criar),
+        )
+        .route(
+            "/api/substituicoes/{id}/aceitar",
+            axum::routing::post(crate::handlers::substituicoes::aceitar),
+        )
+        .route(
+            "/api/substituicoes/{id}/aceitar/",
+            axum::routing::post(crate::handlers::substituicoes::aceitar),
+        )
+        .route(
+            "/api/substituicoes/{id}/recusar",
+            axum::routing::post(crate::handlers::substituicoes::recusar),
+        )
+        .route(
+            "/api/substituicoes/{id}/recusar/",
+            axum::routing::post(crate::handlers::substituicoes::recusar),
+        )
+        .route(
+            "/api/substituicoes/{id}/cancelar",
+            axum::routing::post(crate::handlers::substituicoes::cancelar),
+        )
+        .route(
+            "/api/substituicoes/{id}/cancelar/",
+            axum::routing::post(crate::handlers::substituicoes::cancelar),
+        )
+        .route(
+            "/api/estudio/historico/alunos",
+            get(crate::handlers::historico::alunos),
+        )
+        .route(
+            "/api/estudio/historico/alunos/",
+            get(crate::handlers::historico::alunos),
+        )
+        .route(
+            "/api/estudio/historico/alunos/{id}",
+            get(crate::handlers::historico::aluno_aulas),
+        )
+        .route(
+            "/api/estudio/historico/alunos/{id}/",
+            get(crate::handlers::historico::aluno_aulas),
+        )
+        // === SALAS ===
+        .route(
+            "/api/salas",
+            get(crate::handlers::salas::list).post(crate::handlers::salas::create),
+        )
+        .route(
+            "/api/salas/",
+            get(crate::handlers::salas::list).post(crate::handlers::salas::create),
+        )
+        .route(
+            "/api/salas/{id}",
+            axum::routing::patch(crate::handlers::salas::patch)
+                .delete(crate::handlers::salas::delete),
+        )
+        .route(
+            "/api/salas/{id}/",
+            axum::routing::patch(crate::handlers::salas::patch)
+                .delete(crate::handlers::salas::delete),
+        )
+        .route(
+            "/api/estudios/{id}/salas",
+            get(crate::handlers::salas::config_get).patch(crate::handlers::salas::config_patch),
+        )
+        .route(
+            "/api/estudios/{id}/salas/",
+            get(crate::handlers::salas::config_get).patch(crate::handlers::salas::config_patch),
+        )
+        // === DIAS + aliases + actions ===
+        .route(
+            "/api/dias/disponiveis",
+            get(crate::handlers::dias::disponiveis),
+        )
+        .route(
+            "/api/dias/disponiveis/",
+            get(crate::handlers::dias::disponiveis),
+        )
+        .route(
+            "/api/dias_disponiveis",
+            get(crate::handlers::dias::dias_disponiveis),
+        )
+        .route(
+            "/api/dias_disponiveis/",
+            get(crate::handlers::dias::dias_disponiveis),
+        )
+        .route(
+            "/api/dias/{id}",
+            get(crate::handlers::dias::retrieve)
+                .patch(crate::handlers::dias::patch)
+                .delete(crate::handlers::dias::delete),
+        )
+        .route(
+            "/api/dias/{id}/",
+            get(crate::handlers::dias::retrieve)
+                .patch(crate::handlers::dias::patch)
+                .delete(crate::handlers::dias::delete),
+        )
+        .route(
+            "/api/dias",
+            get(crate::handlers::dias::list).post(crate::handlers::dias::create),
+        )
+        .route(
+            "/api/dias/",
+            get(crate::handlers::dias::list).post(crate::handlers::dias::create),
+        )
+        // === HORÁRIOS + aliases + actions ===
+        .route(
+            "/api/horarios/disponiveis",
+            get(crate::handlers::horarios::disponiveis),
+        )
+        .route(
+            "/api/horarios/disponiveis/",
+            get(crate::handlers::horarios::disponiveis),
+        )
+        .route(
+            "/api/horarios_disponiveis",
+            get(crate::handlers::horarios::horarios_disponiveis),
+        )
+        .route(
+            "/api/horarios_disponiveis/",
+            get(crate::handlers::horarios::horarios_disponiveis),
+        )
+        .route(
+            "/api/horarios/{id}/vagas",
+            get(crate::handlers::horarios::vagas),
+        )
+        .route(
+            "/api/horarios/{id}/vagas/",
+            get(crate::handlers::horarios::vagas),
+        )
+        .route(
+            "/api/horarios/{id}",
+            get(crate::handlers::horarios::retrieve).delete(crate::handlers::horarios::delete),
+        )
+        .route(
+            "/api/horarios/{id}/",
+            get(crate::handlers::horarios::retrieve).delete(crate::handlers::horarios::delete),
+        )
+        .route(
+            "/api/horarios",
+            get(crate::handlers::horarios::list).post(crate::handlers::horarios::create),
+        )
+        .route(
+            "/api/horarios/",
+            get(crate::handlers::horarios::list).post(crate::handlers::horarios::create),
+        )
+        // === ATRIBUIÇÕES + aliases ===
+        .route(
+            "/api/atribuicoes_instrutoras",
+            get(crate::handlers::atribuicoes::atribuicoes_instrutoras)
+                .post(crate::handlers::atribuicoes::create),
+        )
+        .route(
+            "/api/atribuicoes_instrutoras/",
+            get(crate::handlers::atribuicoes::atribuicoes_instrutoras)
+                .post(crate::handlers::atribuicoes::create),
+        )
+        .route(
+            "/api/atribuicoes_instrutoras/{id}",
+            delete(crate::handlers::atribuicoes::delete),
+        )
+        .route(
+            "/api/atribuicoes_instrutoras/{id}/",
+            delete(crate::handlers::atribuicoes::delete),
+        )
+        .route(
+            "/api/atribuicoes/{id}",
+            get(crate::handlers::atribuicoes::list).delete(crate::handlers::atribuicoes::delete),
+        )
+        .route(
+            "/api/atribuicoes/{id}/",
+            get(crate::handlers::atribuicoes::list).delete(crate::handlers::atribuicoes::delete),
+        )
+        .route(
+            "/api/atribuicoes",
+            get(crate::handlers::atribuicoes::list).post(crate::handlers::atribuicoes::create),
+        )
+        .route(
+            "/api/atribuicoes/",
+            get(crate::handlers::atribuicoes::list).post(crate::handlers::atribuicoes::create),
+        )
+        .route(
+            "/api/atribuicoes/lote",
+            post(crate::handlers::atribuicoes::lote),
+        )
+        .route(
+            "/api/atribuicoes/lote/",
+            post(crate::handlers::atribuicoes::lote),
+        )
+        .route(
+            "/api/atribuicoes_instrutoras/lote",
+            post(crate::handlers::atribuicoes::lote),
+        )
+        .route(
+            "/api/atribuicoes_instrutoras/lote/",
+            post(crate::handlers::atribuicoes::lote),
+        )
+        // === MATRICULAS (horário) + actions ===
+        .route(
+            "/api/matriculas/por_instrutora",
+            get(crate::handlers::matriculas::por_instrutora),
+        )
+        .route(
+            "/api/matriculas/por_instrutora/",
+            get(crate::handlers::matriculas::por_instrutora),
+        )
+        .route(
+            "/api/matriculas/{id}",
+            get(crate::handlers::matriculas::list).delete(crate::handlers::matriculas::delete),
+        )
+        .route(
+            "/api/matriculas/{id}/",
+            get(crate::handlers::matriculas::list).delete(crate::handlers::matriculas::delete),
+        )
+        .route(
+            "/api/matriculas",
+            get(crate::handlers::matriculas::list).post(crate::handlers::matriculas::create),
+        )
+        .route(
+            "/api/matriculas/",
+            get(crate::handlers::matriculas::list).post(crate::handlers::matriculas::create),
+        )
+        // === PLANOS (Fase 3) ===
+        .route(
+            "/api/planos/{id}",
             get(crate::handlers::planos::retrieve)
                 .patch(crate::handlers::planos::update)
                 .delete(crate::handlers::planos::delete),
         )
-        // === AULAS MINISTRADAS (Fase 3) ===
         .route(
-            "/aulas_ministradas",
-            get(crate::handlers::aulas_ministradas::list),
+            "/api/planos/{id}/",
+            get(crate::handlers::planos::retrieve)
+                .patch(crate::handlers::planos::update)
+                .delete(crate::handlers::planos::delete),
         )
         .route(
-            "/aulas_ministradas/registrar_aula",
-            post(crate::handlers::aulas_ministradas::registrar),
+            "/api/planos",
+            get(crate::handlers::planos::list).post(crate::handlers::planos::create),
         )
         .route(
-            "/aulas_ministradas/recalcular_valores",
-            post(crate::handlers::aulas_ministradas::recalcular_valores),
+            "/api/planos/",
+            get(crate::handlers::planos::list).post(crate::handlers::planos::create),
+        )
+        // === CONTRATOS + actions ===
+        .route(
+            "/api/contratos_instrutoras/vigentes",
+            get(crate::handlers::contratos::vigentes),
         )
         .route(
-            "/aulas_ministradas/{id}",
-            get(crate::handlers::aulas_ministradas::retrieve),
+            "/api/contratos_instrutoras/vigentes/",
+            get(crate::handlers::contratos::vigentes),
         )
         .route(
-            "/aulas_ministradas/{id}/atualizar_status",
-            post(crate::handlers::aulas_ministradas::atualizar_status),
-        )
-        // === MATRICULAS PLANO (Fase 3) ===
-        .route(
-            "/matriculas_plano",
-            get(crate::handlers::matriculas_plano::list).post(crate::handlers::matriculas_plano::create),
+            "/api/contratos_instrutoras/{id}",
+            get(crate::handlers::contratos::retrieve).patch(crate::handlers::contratos::patch),
         )
         .route(
-            "/matriculas_plano/ativas",
+            "/api/contratos_instrutoras/{id}/",
+            get(crate::handlers::contratos::retrieve).patch(crate::handlers::contratos::patch),
+        )
+        .route(
+            "/api/contratos_instrutoras",
+            get(crate::handlers::contratos::list).post(crate::handlers::contratos::create),
+        )
+        .route(
+            "/api/contratos_instrutoras/",
+            get(crate::handlers::contratos::list).post(crate::handlers::contratos::create),
+        )
+        // === MATRICULAS PLANO ===
+        .route(
+            "/api/matriculas_plano/{id}/renovar",
+            post(crate::handlers::matriculas_plano::renovar),
+        )
+        .route(
+            "/api/matriculas_plano/{id}/renovar/",
+            post(crate::handlers::matriculas_plano::renovar),
+        )
+        .route(
+            "/api/matriculas_plano/ativas",
             get(crate::handlers::matriculas_plano::ativas),
         )
         .route(
-            "/matriculas_plano/{id}",
+            "/api/matriculas_plano/ativas/",
+            get(crate::handlers::matriculas_plano::ativas),
+        )
+        .route(
+            "/api/matriculas_plano/{id}",
             get(crate::handlers::matriculas_plano::retrieve)
                 .patch(crate::handlers::matriculas_plano::patch)
                 .delete(crate::handlers::matriculas_plano::delete),
         )
         .route(
-            "/matriculas_plano/{id}/renovar",
-            post(crate::handlers::matriculas_plano::renovar),
+            "/api/matriculas_plano/{id}/",
+            get(crate::handlers::matriculas_plano::retrieve)
+                .patch(crate::handlers::matriculas_plano::patch)
+                .delete(crate::handlers::matriculas_plano::delete),
         )
+        .route(
+            "/api/matriculas_plano",
+            get(crate::handlers::matriculas_plano::list)
+                .post(crate::handlers::matriculas_plano::create),
+        )
+        .route(
+            "/api/matriculas_plano/",
+            get(crate::handlers::matriculas_plano::list)
+                .post(crate::handlers::matriculas_plano::create),
+        )
+        // === AULAS MINISTRADAS ===
+        .route(
+            "/api/aulas_ministradas/atualizar_status",
+            post(crate::handlers::aulas_ministradas::atualizar_status),
+        )
+        .route(
+            "/api/aulas_ministradas/atualizar_status/",
+            post(crate::handlers::aulas_ministradas::atualizar_status),
+        )
+        .route(
+            "/api/aulas_ministradas/recalcular_valores",
+            post(crate::handlers::aulas_ministradas::recalcular_valores),
+        )
+        .route(
+            "/api/aulas_ministradas/recalcular_valores/",
+            post(crate::handlers::aulas_ministradas::recalcular_valores),
+        )
+        .route(
+            "/api/aulas_ministradas/registrar_aula",
+            post(crate::handlers::aulas_ministradas::registrar),
+        )
+        .route(
+            "/api/aulas_ministradas/registrar_aula/",
+            post(crate::handlers::aulas_ministradas::registrar),
+        )
+        .route(
+            "/api/aulas_ministradas/{id}",
+            get(crate::handlers::aulas_ministradas::retrieve),
+        )
+        .route(
+            "/api/aulas_ministradas/{id}/",
+            get(crate::handlers::aulas_ministradas::retrieve),
+        )
+        .route(
+            "/api/aulas_ministradas",
+            get(crate::handlers::aulas_ministradas::list),
+        )
+        .route(
+            "/api/aulas_ministradas/",
+            get(crate::handlers::aulas_ministradas::list),
+        )
+        // === PAGAMENTOS + actions ===
+        .route(
+            "/api/pagamentos_instrutoras/gerar_mes",
+            post(crate::handlers::pagamentos::gerar_mes),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/gerar_mes/",
+            post(crate::handlers::pagamentos::gerar_mes),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/{id}/calcular",
+            post(crate::handlers::pagamentos::calcular),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/{id}/calcular/",
+            post(crate::handlers::pagamentos::calcular),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/{id}/marcar_como_pago",
+            post(crate::handlers::pagamentos::marcar_como_pago),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/{id}/marcar_como_pago/",
+            post(crate::handlers::pagamentos::marcar_como_pago),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/{id}",
+            get(crate::handlers::pagamentos::retrieve).patch(crate::handlers::pagamentos::patch),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/{id}/",
+            get(crate::handlers::pagamentos::retrieve).patch(crate::handlers::pagamentos::patch),
+        )
+        .route(
+            "/api/pagamentos_instrutoras",
+            get(crate::handlers::pagamentos::list).post(crate::handlers::pagamentos::create),
+        )
+        .route(
+            "/api/pagamentos_instrutoras/",
+            get(crate::handlers::pagamentos::list).post(crate::handlers::pagamentos::create),
+        )
+        // === EVOLUÇÕES (prontuário) ===
+        .route(
+            "/api/evolucoes/schema",
+            get(crate::handlers::evolucao::schema),
+        )
+        .route(
+            "/api/evolucoes/schema/",
+            get(crate::handlers::evolucao::schema),
+        )
+        .route(
+            "/api/evolucoes/alunos",
+            get(crate::handlers::evolucao::alunos_com_evolucao),
+        )
+        .route(
+            "/api/evolucoes/alunos/",
+            get(crate::handlers::evolucao::alunos_com_evolucao),
+        )
+        .route(
+            "/api/evolucoes/turma",
+            post(crate::handlers::evolucao::criar_turma),
+        )
+        .route(
+            "/api/evolucoes/turma/",
+            post(crate::handlers::evolucao::criar_turma),
+        )
+        .route(
+            "/api/evolucoes",
+            get(crate::handlers::evolucao::list).post(crate::handlers::evolucao::create),
+        )
+        .route(
+            "/api/evolucoes/",
+            get(crate::handlers::evolucao::list).post(crate::handlers::evolucao::create),
+        )
+        .route(
+            "/api/evolucoes/{id}",
+            get(crate::handlers::evolucao::retrieve)
+                .patch(crate::handlers::evolucao::patch)
+                .delete(crate::handlers::evolucao::delete),
+        )
+        .route(
+            "/api/evolucoes/{id}/",
+            get(crate::handlers::evolucao::retrieve)
+                .patch(crate::handlers::evolucao::patch)
+                .delete(crate::handlers::evolucao::delete),
+        )
+        // === AUTH ATIVAR (uid + token) ===
+        .route(
+            "/api/confirm-email/{uid}/{token}",
+            get(crate::handlers::auth::confirm_email),
+        )
+        .route(
+            "/api/confirm-email/{uid}/{token}/",
+            get(crate::handlers::auth::confirm_email),
+        )
+        // === AUTH CHANGE PASSWORD (sem slash exigido) ===
+        .route(
+            "/api/auth/change-password",
+            axum::routing::post(crate::handlers::auth::change_password),
+        )
+        .route(
+            "/api/auth/forgot-password",
+            axum::routing::post(crate::handlers::auth::forgot_password),
+        )
+        .route(
+            "/api/auth/forgot-password/",
+            axum::routing::post(crate::handlers::auth::forgot_password),
+        )
+        .route(
+            "/api/auth/reset-password",
+            axum::routing::post(crate::handlers::auth::reset_password),
+        )
+        .route(
+            "/api/auth/reset-password/",
+            axum::routing::post(crate::handlers::auth::reset_password),
+        )
+        // === FINANCEIRO / DASHBOARD ===
+        .route(
+            "/api/financeiro/dashboard",
+            get(crate::handlers::financeiro::dashboard),
+        )
+        .route(
+            "/api/financeiro/dashboard/",
+            get(crate::handlers::financeiro::dashboard),
+        )
+        .route(
+            "/api/financeiro/instrutora/{id}",
+            get(crate::handlers::financeiro::resumo),
+        )
+        .route(
+            "/api/financeiro/instrutora/{id}/",
+            get(crate::handlers::financeiro::resumo),
+        )
+        .route(
+            "/api/financeiro/meu-resumo",
+            get(crate::handlers::financeiro::meu_resumo),
+        )
+        .route(
+            "/api/financeiro/meu-resumo/",
+            get(crate::handlers::financeiro::meu_resumo),
+        )
+        .route(
+            "/api/financeiro/relatorio-mensal/{id}",
+            get(crate::handlers::financeiro::relatorio_mensal),
+        )
+        .route(
+            "/api/financeiro/relatorio-mensal/{id}/",
+            get(crate::handlers::financeiro::relatorio_mensal),
+        )
+        .route(
+            "/api/financeiro/meu-relatorio",
+            get(crate::handlers::financeiro::meu_relatorio),
+        )
+        .route(
+            "/api/financeiro/meu-relatorio/",
+            get(crate::handlers::financeiro::meu_relatorio),
+        )
+        // === HOME / EXTRAS ===
+        .route(
+            "/api/aniversarios",
+            get(crate::handlers::home_extras::aniversarios),
+        )
+        .route(
+            "/api/aniversarios/",
+            get(crate::handlers::home_extras::aniversarios),
+        )
+        .route(
+            "/api/estatisticas-atendimentos",
+            get(crate::handlers::home_extras::estatisticas_atendimentos),
+        )
+        .route(
+            "/api/estatisticas-atendimentos/",
+            get(crate::handlers::home_extras::estatisticas_atendimentos),
+        )
+        // === AULAS: actions restantes ===
+        .route(
+            "/api/aulas_ministradas/por_mes",
+            get(crate::handlers::home_extras::por_mes),
+        )
+        .route(
+            "/api/aulas_ministradas/consultar_status",
+            get(crate::handlers::home_extras::consultar_status),
+        )
+        .route(
+            "/api/aulas_ministradas/consultar_status/",
+            get(crate::handlers::home_extras::consultar_status),
+        )
+        .route(
+            "/api/aulas_ministradas/relatorio_instrutora",
+            get(crate::handlers::home_extras::relatorio_instrutora),
+        )
+        .route(
+            "/api/aulas_ministradas/relatorio_instrutora/",
+            get(crate::handlers::home_extras::relatorio_instrutora),
+        )
+        .route(
+            "/api/aulas_ministradas/marcar_presenca",
+            axum::routing::post(crate::handlers::home_extras::marcar_presenca),
+        )
+        .route(
+            "/api/aulas_ministradas/marcar_presenca/",
+            axum::routing::post(crate::handlers::home_extras::marcar_presenca),
+        )
+        // === SAAS (admin da plataforma) ===
+        .route(
+            "/api/admin/estudios",
+            get(crate::handlers::admin_estudios::list_estudios),
+        )
+        .route(
+            "/api/admin/estudios/",
+            get(crate::handlers::admin_estudios::list_estudios),
+        )
+        .route(
+            "/api/admin/estudios/{id}",
+            axum::routing::patch(crate::handlers::admin_estudios::toggle_ativo)
+                .get(crate::handlers::admin_estudios::estudio_detail),
+        )
+        .route(
+            "/api/admin/estudios/{id}/",
+            axum::routing::patch(crate::handlers::admin_estudios::toggle_ativo)
+                .get(crate::handlers::admin_estudios::estudio_detail),
+        )
+        .route(
+            "/api/admin/estudios/{id}/trial",
+            axum::routing::post(crate::handlers::admin_estudios::grant_trial),
+        )
+        .route(
+            "/api/admin/estudios/{id}/trial/",
+            axum::routing::post(crate::handlers::admin_estudios::grant_trial),
+        )
+        .route(
+            "/api/admin/saas-plans",
+            get(crate::handlers::saas::list_plans).post(crate::handlers::saas::create_plan),
+        )
+        .route(
+            "/api/admin/saas-plans/",
+            get(crate::handlers::saas::list_plans).post(crate::handlers::saas::create_plan),
+        )
+        .route(
+            "/api/admin/saas-plans/{id}",
+            axum::routing::patch(crate::handlers::saas::patch_plan),
+        )
+        .route(
+            "/api/admin/saas-plans/{id}/",
+            axum::routing::patch(crate::handlers::saas::patch_plan),
+        )
+        .route(
+            "/api/admin/subscriptions",
+            get(crate::handlers::saas::list_subs).post(crate::handlers::saas::create_sub),
+        )
+        .route(
+            "/api/admin/subscriptions/",
+            get(crate::handlers::saas::list_subs).post(crate::handlers::saas::create_sub),
+        )
+        .route(
+            "/api/admin/subscriptions/{id}",
+            axum::routing::patch(crate::handlers::saas::patch_sub)
+                .delete(crate::handlers::saas::cancel_sub),
+        )
+        .route(
+            "/api/admin/subscriptions/{id}/",
+            axum::routing::patch(crate::handlers::saas::patch_sub)
+                .delete(crate::handlers::saas::cancel_sub),
+        )
+        .route(
+            "/api/admin/subscriptions/{id}/change-plan",
+            axum::routing::post(crate::handlers::saas::change_plan),
+        )
+        .route(
+            "/api/admin/subscriptions/{id}/change-plan/",
+            axum::routing::post(crate::handlers::saas::change_plan),
+        )
+        .route(
+            "/api/admin/subscriptions/webhook",
+            axum::routing::post(crate::handlers::saas::asaas_webhook),
+        )
+        .route(
+            "/api/admin/subscriptions/webhook/",
+            axum::routing::post(crate::handlers::saas::asaas_webhook),
+        )
+        .route(
+            "/api/admin/saas-finance",
+            get(crate::handlers::saas::saas_finance),
+        )
+        .route(
+            "/api/admin/saas-finance/",
+            get(crate::handlers::saas::saas_finance),
+        )
+        .route(
+            "/api/admin/subscription-tick",
+            axum::routing::post(crate::handlers::saas::run_subscription_tick),
+        )
+        .route(
+            "/api/admin/subscription-tick/",
+            axum::routing::post(crate::handlers::saas::run_subscription_tick),
+        )
+        .route(
+            "/api/admin/saas-expenses",
+            axum::routing::post(crate::handlers::saas::create_saas_expense),
+        )
+        .route(
+            "/api/admin/saas-expenses/",
+            axum::routing::post(crate::handlers::saas::create_saas_expense),
+        )
+        // === ASAAS CREDENTIAL (admin) ===
+        .route(
+            "/api/admin/asaas-credential",
+            get(crate::handlers::saas::admin_get_credential)
+                .put(crate::handlers::saas::admin_put_credential)
+                .delete(crate::handlers::saas::admin_delete_credential),
+        )
+        .route(
+            "/api/admin/asaas-credential/",
+            get(crate::handlers::saas::admin_get_credential)
+                .put(crate::handlers::saas::admin_put_credential)
+                .delete(crate::handlers::saas::admin_delete_credential),
+        )
+        // === FINANCEIRO DA EMPRESA (estúdio) ===
+        .route(
+            "/api/finance/estudio/expenses",
+            get(crate::handlers::saas::list_estudio_expenses)
+                .post(crate::handlers::saas::create_estudio_expense),
+        )
+        .route(
+            "/api/finance/estudio/expenses/",
+            get(crate::handlers::saas::list_estudio_expenses)
+                .post(crate::handlers::saas::create_estudio_expense),
+        )
+        .route(
+            "/api/finance/estudio/expenses/{id}",
+            axum::routing::patch(crate::handlers::saas::update_estudio_expense)
+                .delete(crate::handlers::saas::delete_estudio_expense),
+        )
+        .route(
+            "/api/finance/estudio/expenses/{id}/",
+            axum::routing::patch(crate::handlers::saas::update_estudio_expense)
+                .delete(crate::handlers::saas::delete_estudio_expense),
+        )
+        .route(
+            "/api/finance/manual-payments",
+            get(crate::handlers::saas::list_manual_payments)
+                .post(crate::handlers::saas::create_manual_payment),
+        )
+        .route(
+            "/api/finance/manual-payments/",
+            get(crate::handlers::saas::list_manual_payments)
+                .post(crate::handlers::saas::create_manual_payment),
+        )
+        // === COBRANÇA ASAAS por matrícula (estúdio) ===
+        .route(
+            "/api/finance/asaas-balance",
+            get(crate::handlers::saas::asaas_balance),
+        )
+        .route(
+            "/api/finance/asaas-balance/",
+            get(crate::handlers::saas::asaas_balance),
+        )
+        .route(
+            "/api/finance/matriculas/{id}/cobranca/status",
+            get(crate::handlers::saas::cobranca_status),
+        )
+        .route(
+            "/api/finance/matriculas/{id}/cobranca/status/",
+            get(crate::handlers::saas::cobranca_status),
+        )
+        .route(
+            "/api/finance/matriculas/{id}/cobranca",
+            axum::routing::post(crate::handlers::saas::criar_cobranca_matricula),
+        )
+        .route(
+            "/api/finance/matriculas/{id}/cobranca/",
+            axum::routing::post(crate::handlers::saas::criar_cobranca_matricula),
+        )
+        // === ASAAS CREDENTIAL (estúdio) ===
+        .route(
+            "/api/finance/asaas-credential",
+            get(crate::handlers::saas::estudio_get_credential)
+                .put(crate::handlers::saas::estudio_put_credential)
+                .delete(crate::handlers::saas::estudio_delete_credential),
+        )
+        .route(
+            "/api/finance/asaas-credential/",
+            get(crate::handlers::saas::estudio_get_credential)
+                .put(crate::handlers::saas::estudio_put_credential)
+                .delete(crate::handlers::saas::estudio_delete_credential),
+        )
+        .route(
+            "/api/finance/totalpass-credential",
+            get(crate::handlers::totalpass::get_credential)
+                .put(crate::handlers::totalpass::put_credential)
+                .delete(crate::handlers::totalpass::delete_credential),
+        )
+        .route(
+            "/api/finance/totalpass-credential/",
+            get(crate::handlers::totalpass::get_credential)
+                .put(crate::handlers::totalpass::put_credential)
+                .delete(crate::handlers::totalpass::delete_credential),
+        )
+        .route(
+            "/api/totalpass/disponibilidade",
+            get(crate::handlers::totalpass::availability),
+        )
+        .route(
+            "/api/totalpass/disponibilidade/",
+            get(crate::handlers::totalpass::availability),
+        )
+        // Webhook público da TotalPass. A autenticação é o token secreto do path.
+        .route(
+            "/api/webhooks/totalpass/{token}",
+            post(crate::handlers::totalpass::checkin_webhook),
+        )
+        .route(
+            "/api/totalpass/webhook/registrar",
+            post(crate::handlers::totalpass::register_webhook),
+        )
+        .route(
+            "/api/totalpass/webhook/registrar/",
+            post(crate::handlers::totalpass::register_webhook),
+        )
+        .route(
+            "/api/totalpass/planos/sincronizar",
+            post(crate::handlers::totalpass::sync_plans),
+        )
+        .route(
+            "/api/totalpass/planos/sincronizar/",
+            post(crate::handlers::totalpass::sync_plans),
+        )
+        .route(
+            "/api/totalpass/planos",
+            get(crate::handlers::totalpass::list_plans),
+        )
+        .route(
+            "/api/totalpass/planos/",
+            get(crate::handlers::totalpass::list_plans),
+        )
+        .route(
+            "/api/totalpass/planos/{id}",
+            axum::routing::patch(crate::handlers::totalpass::patch_plan),
+        )
+        .route(
+            "/api/totalpass/planos/{id}/",
+            axum::routing::patch(crate::handlers::totalpass::patch_plan),
+        )
+        .route(
+            "/api/totalpass/booking/sincronizar",
+            post(crate::handlers::totalpass::sync_booking),
+        )
+        .route(
+            "/api/totalpass/booking/sincronizar/",
+            post(crate::handlers::totalpass::sync_booking),
+        )
+        .route(
+            "/api/totalpass/booking/sincronizar-reservas",
+            post(crate::handlers::totalpass::sync_reservations),
+        )
+        .route(
+            "/api/totalpass/booking/sincronizar-reservas/",
+            post(crate::handlers::totalpass::sync_reservations),
+        )
+        .route(
+            "/api/totalpass/booking/{slot_id}/confirmar",
+            post(crate::handlers::totalpass::confirm_booking),
+        )
+        .route(
+            "/api/totalpass/booking/{slot_id}/confirmar/",
+            post(crate::handlers::totalpass::confirm_booking),
+        )
+        .route(
+            "/api/totalpass/checkins",
+            get(crate::handlers::totalpass::list_checkins),
+        )
+        .route(
+            "/api/totalpass/checkins/",
+            get(crate::handlers::totalpass::list_checkins),
+        )
+        .route(
+            "/api/totalpass/reservas",
+            get(crate::handlers::totalpass::list_bookings),
+        )
+        .route(
+            "/api/totalpass/reservas/",
+            get(crate::handlers::totalpass::list_bookings),
+        )
+}
+
+#[allow(dead_code)]
+async fn test_path(Path(id): Path<String>) -> String {
+    format!("test_path id={}", id)
 }

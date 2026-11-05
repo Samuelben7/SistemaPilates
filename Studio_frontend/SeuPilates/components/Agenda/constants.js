@@ -20,6 +20,7 @@ export const BACKEND_DIA_MAP = {
 // Status das aulas
 export const STATUS_CONFIG = {
   aguardando: { sigla: 'A', label: 'Aguardando', colorKey: 'warning' },
+  confirmado: { sigla: 'C', label: 'Presença confirmada', colorKey: 'success' },
   finalizada: { sigla: 'F', label: 'Finalizada', colorKey: 'success' },
   nao_compareceu: { sigla: 'N', label: 'Nao Compareceu', colorKey: 'danger' },
   ausencia_justificada: { sigla: 'AJ', label: 'Ausencia Justificada', colorKey: 'info' },
@@ -29,6 +30,7 @@ export const STATUS_CONFIG = {
 // Mensagens de sucesso
 export const MENSAGENS_STATUS = {
   aguardando: 'Status alterado para Aguardando',
+  confirmado: 'Presença confirmada. A instrutora ou a dona finaliza a aula.',
   finalizada: 'Aula finalizada com sucesso! Valor registrado.',
   nao_compareceu: 'Aluno marcado como nao compareceu. Aula contabilizada.',
   ausencia_justificada: 'Ausencia justificada registrada. Reposicao permitida.',

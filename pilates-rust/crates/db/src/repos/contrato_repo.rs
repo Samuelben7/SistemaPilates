@@ -96,13 +96,14 @@ impl Repository<DbContratoInstrutora, i64> for ContratoRepo {
     ) -> Result<DbContratoInstrutora, sqlx::Error> {
         sqlx::query_as::<_, DbContratoInstrutora>(
             r#"INSERT INTO contrato_instrutora
-                 (estudio_id, instrutora_id, percentual_pagamento, data_inicio, data_fim,
-                  ativo, observacoes, criado_em, atualizado_em)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
+                 (estudio_id, instrutora_id, percentual_pagamento, percentual_totalpass,
+                  data_inicio, data_fim, ativo, observacoes, criado_em, atualizado_em)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *"#,
         )
         .bind(c.estudio_id)
         .bind(c.instrutora_id)
         .bind(c.percentual_pagamento)
+        .bind(c.percentual_totalpass)
         .bind(c.data_inicio)
         .bind(c.data_fim)
         .bind(c.ativo)
@@ -119,12 +120,14 @@ impl Repository<DbContratoInstrutora, i64> for ContratoRepo {
     ) -> Result<DbContratoInstrutora, sqlx::Error> {
         sqlx::query_as::<_, DbContratoInstrutora>(
             r#"UPDATE contrato_instrutora
-               SET percentual_pagamento=$2, data_inicio=$3, data_fim=$4,
-                   ativo=$5, observacoes=$6, atualizado_em=NOW()
+               SET percentual_pagamento=$2, percentual_totalpass=$3,
+                   data_inicio=$4, data_fim=$5, ativo=$6, observacoes=$7,
+                   atualizado_em=NOW()
                WHERE id=$1 RETURNING *"#,
         )
         .bind(c.id)
         .bind(c.percentual_pagamento)
+        .bind(c.percentual_totalpass)
         .bind(c.data_inicio)
         .bind(c.data_fim)
         .bind(c.ativo)

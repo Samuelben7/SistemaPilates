@@ -61,7 +61,7 @@ impl PagamentoService {
         // Para cada instrutora do estúdio, get_or_create + calcular_total
         let instrutoras: Vec<(i64,)> = sqlx::query_as(
             r#"SELECT DISTINCT u.id FROM usuario u
-               JOIN estudo_instrutora ei ON ei.instrutora_id = u.id
+               JOIN estudio_instrutora ei ON ei.instrutora_id = u.id
                WHERE ei.estudio_id = $1"#,
         )
         .bind(estudio_id)

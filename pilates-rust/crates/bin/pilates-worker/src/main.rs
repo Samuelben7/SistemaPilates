@@ -1,9 +1,12 @@
-//! Pilates Worker — processador de filas apalis (substitui Celery worker).
-//!
-//! Stub mínimo da Fase 0. Implementação completa na Fase 5.
+//! Pilates Worker — consumidor de filas e agendador fora do processo HTTP.
+
+use anyhow::Result;
+use cache::redis_client::RedisCache;
+use db::DbPool;
+use services::push_queue::PushQueue;
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
     tracing_subscriber::fmt()
@@ -13,9 +16,21 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    tracing::info!("⚙️  Pilates Rust Worker — stub");
-    tracing::info!("Aguardando Fase 5 para jobs reais.");
+    let database_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://pilates:pilates@localhost:5432/pilates".to_string());
+    let redis_url =
+        std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:6379".to_string());
 
-    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    let pool = DbPool::connect(&database_url).await?;
+    let cache = RedisCache::connect(&redis_url).await?;
+    cache.ping().await?;
+    let queue = PushQueue::connect(&redis_url, cache).await?;
+
+    tracing::info!("Pilates worker conectado; iniciando consumer e scheduler");
+    tokio::join!(
+        queue.clone().run_consumer(pool.inner.clone()),
+        queue.run_scheduler(pool.inner.clone())
+    );
+
     Ok(())
 }

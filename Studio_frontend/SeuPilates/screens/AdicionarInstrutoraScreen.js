@@ -14,6 +14,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
 import { createResource } from '../services/apiService';
 import { API_ENDPOINTS } from '../config/api';
 
@@ -45,18 +46,8 @@ export default function AdicionarInstrutoraScreen({ navigation }) {
 
   const handleAddInstrutora = async () => {
     // Validações
-    if (!firstName || !lastName || !email || !cpfCnpj || !password || !confirmPassword) {
+    if (!firstName || !lastName || !email || !cpfCnpj) {
       Alert.alert('Erro', 'Preencha todos os campos');
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      Alert.alert('Erro', 'As senhas não coincidem');
-      return;
-    }
-
-    if (password.length < 6) {
-      Alert.alert('Erro', 'Senha mínima de 6 caracteres');
       return;
     }
 
@@ -72,15 +63,21 @@ export default function AdicionarInstrutoraScreen({ navigation }) {
 
     try {
       const result = await createResource(API_ENDPOINTS.INSTRUTORAS.BASE, {
+        estudio_id: parseInt(await AsyncStorage.getItem('@estudioId'), 10),
         first_name: firstName.trim(),
         last_name: lastName.trim(),
         email: email.toLowerCase().trim(),
         cpf_cnpj: cpfLimpo,
-        password: password,
+        // Senha provisória gerada — vai por email e a instrutora troca no 1º login.
+        password: `mova${Math.random().toString(36).slice(-8)}!A9`,
         tipo: 'instrutora',
       });
 
       if (result.success) {
+        // Marcar flag para sincronizar instrutoras
+        await AsyncStorage.setItem('@instrutoras_needs_sync', 'true');
+        console.log('🚩 Flag de sincronização de instrutoras marcada (instrutora criada)');
+
         Alert.alert(
           'Sucesso! 🎉',
           'Instrutora cadastrada com sucesso',
@@ -121,6 +118,7 @@ export default function AdicionarInstrutoraScreen({ navigation }) {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+      {isDarkMode && <AuroraLayer />}
 
       {/* Header customizado */}
       <View style={[styles.header, { backgroundColor: theme.card }]}>
@@ -246,52 +244,13 @@ export default function AdicionarInstrutoraScreen({ navigation }) {
             />
           </View>
 
-          {/* Senha */}
+          {/* Sem campo de senha: uma senha provisória é enviada ao email da
+              instrutora, que a redefine no primeiro login. */}
           <View style={styles.inputBlock}>
             <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Senha
+              🔒 Uma senha provisória será enviada ao email da instrutora — ela
+              define a própria senha no primeiro acesso.
             </Text>
-            <TextInput
-              style={[
-                styles.inputLine,
-                {
-                  color: theme.text,
-                  borderBottomColor:
-                    focusedInput === 'password' ? theme.primary : theme.border,
-                },
-              ]}
-              placeholder="Mínimo 6 caracteres"
-              placeholderTextColor={theme.textSecondary}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              onFocus={() => setFocusedInput('password')}
-              onBlur={() => setFocusedInput(null)}
-            />
-          </View>
-
-          {/* Confirmar senha */}
-          <View style={styles.inputBlock}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Confirmar senha
-            </Text>
-            <TextInput
-              style={[
-                styles.inputLine,
-                {
-                  color: theme.text,
-                  borderBottomColor:
-                    focusedInput === 'confirm' ? theme.primary : theme.border,
-                },
-              ]}
-              placeholder="Digite novamente"
-              placeholderTextColor={theme.textSecondary}
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              secureTextEntry
-              onFocus={() => setFocusedInput('confirm')}
-              onBlur={() => setFocusedInput(null)}
-            />
           </View>
 
           {/* Botão */}
@@ -348,7 +307,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {

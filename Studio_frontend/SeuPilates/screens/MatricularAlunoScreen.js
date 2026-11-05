@@ -7,18 +7,21 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
-  Image,
   Modal,
   TextInput,
   Platform,
 } from 'react-native';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
+import GlassInput from '../components/GlassInput';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { fetchList, createResource } from '../services/apiService';
+import { fetchList, createResource, resolveFotoUrl } from '../services/apiService';
 import { API_ENDPOINTS } from '../config/api';
 
 export default function MatricularAlunoScreen({ navigation, route }) {
@@ -67,6 +70,10 @@ export default function MatricularAlunoScreen({ navigation, route }) {
     purple: isDarkMode ? '#bf5af2' : '#af52de',
   };
 
+  // Modais precisam de fundo OPACO no dark (o theme.card global é translúcido
+  // e deixaria o conteúdo da tela vazar através da cortina).
+  const modalBg = isDarkMode ? '#1a0e2e' : theme.card;
+
   useEffect(() => {
     loadInitialData();
   }, []);
@@ -98,15 +105,19 @@ export default function MatricularAlunoScreen({ navigation, route }) {
         setEstudioData(JSON.parse(estudioStr));
       }
 
+      // Tenancy: escopa todas as listas ao estúdio atual (estudio_id + alias estudio).
+      const eid = await AsyncStorage.getItem('@estudioId');
+      const p = eid ? { estudio_id: eid, estudio: eid } : null;
+
       // Carregar todos os dados em paralelo
       const [alunosResult, planosResult, instrutorasResult, estudioResult, atribuicoesResult, horariosResult, diasResult] = await Promise.all([
-        fetchList(API_ENDPOINTS.ALUNOS.BASE),
-        fetchList(API_ENDPOINTS.PLANOS.BASE),
-        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE),
+        fetchList(API_ENDPOINTS.ALUNOS.BASE, p),
+        fetchList(API_ENDPOINTS.PLANOS.BASE, p),
+        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE, p),
         fetchList(API_ENDPOINTS.ESTUDIOS.BASE),
-        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE),
-        fetchList(`${API_ENDPOINTS.HORARIOS.BASE}disponiveis/`),
-        fetchList(`${API_ENDPOINTS.DIAS.BASE}disponiveis/`),
+        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE, p),
+        fetchList(`${API_ENDPOINTS.HORARIOS.BASE}disponiveis/`, p),
+        fetchList(`${API_ENDPOINTS.DIAS.BASE}disponiveis/`, p),
       ]);
 
       if (alunosResult.success) {
@@ -122,7 +133,11 @@ export default function MatricularAlunoScreen({ navigation, route }) {
       }
 
       if (estudioResult.success && estudioResult.data.length > 0) {
-        setEstudioData(estudioResult.data[0]);
+        // Pega o estúdio LOGADO (por @estudioId), não o primeiro da lista —
+        // senão o contrato saía com o nome/logo de outro estúdio (ex.: Samuel).
+        const meuEstudio =
+          estudioResult.data.find((e) => String(e.id) === String(eid)) || estudioResult.data[0];
+        setEstudioData(meuEstudio);
       }
 
       if (atribuicoesResult.success) {
@@ -270,15 +285,26 @@ export default function MatricularAlunoScreen({ navigation, route }) {
 
       const matriculaPlano = matriculaPlanoResult.data;
 
-      // 2. Criar Matriculas (vinculo com instrutoras/horarios)
-      const matriculasPromises = selectedAtribuicoes.map(atribuicao =>
-        createResource(API_ENDPOINTS.MATRICULAS.BASE, {
+      // 2. Criar Matriculas (vinculo com instrutoras/horarios) - de forma sequencial
+      for (const atribuicao of selectedAtribuicoes) {
+        const result = await createResource(API_ENDPOINTS.MATRICULAS.BASE, {
           aluno: selectedAluno.id,
           atribuicao: atribuicao.id,
-        })
-      );
+          matricula_plano: matriculaPlano.id,
+        });
 
-      await Promise.all(matriculasPromises);
+        if (!result.success) {
+          // Se uma das criações de horário falhar, interrompe o processo e avisa o usuário
+          console.error('Falha ao criar matrícula de horário:', result.error);
+          throw new Error(`Não foi possível criar o horário para ${atribuicao.dia_nome} - ${atribuicao.horario_str}.`);
+        }
+      }
+
+      // Marcar flags para sincronizar (dados estruturais mudaram)
+      await AsyncStorage.setItem('@alunos_needs_sync', 'true');
+      await AsyncStorage.setItem('@instrutoras_needs_sync', 'true');
+      await AsyncStorage.setItem('@agenda_instrutoras_needs_sync', 'true');
+      console.log('🚩 Flags de sincronização marcadas (matrícula criada)');
 
       // Sucesso!
       setMatriculaCreated({
@@ -310,7 +336,9 @@ export default function MatricularAlunoScreen({ navigation, route }) {
 
     try {
       const dataFim = calcularDataFim(dataInicio, selectedPlano);
-      const logoUrl = estudioData?.logo_url || '';
+      // Resolve o logo (caminho relativo /media/... → URL absoluta) e aceita
+      // tanto `logo_url` quanto `logo` (nome do campo varia por endpoint).
+      const logoUrl = resolveFotoUrl(estudioData?.logo_url || estudioData?.logo || '');
 
       // Gerar lista de horarios
       const horariosHtml = selectedAtribuicoes.map(atrib => {
@@ -576,7 +604,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
           </div>
 
           <div class="footer">
-            Documento gerado em ${formatDate(new Date())} | SeuPilates | Valido apos assinatura das partes
+            Documento gerado em ${formatDate(new Date())} | Mova | Valido apos assinatura das partes
           </div>
         </body>
         </html>
@@ -614,10 +642,34 @@ export default function MatricularAlunoScreen({ navigation, route }) {
   // Card de selecao
   const renderSelectionCard = (title, value, placeholder, onPress, icon) => (
     <TouchableOpacity
-      style={[styles.selectionCard, { backgroundColor: theme.card }]}
+      style={styles.selectionCard}
       onPress={onPress}
       activeOpacity={0.7}
     >
+      {/* Fundo "vidro fosco" roxo com leve reflexo de cima. */}
+      <LinearGradient
+        colors={[
+          isDarkMode ? 'rgba(168,85,247,0.22)' : 'rgba(168,85,247,0.10)',
+          isDarkMode ? 'rgba(139,61,255,0.10)' : 'rgba(139,61,255,0.04)',
+          isDarkMode ? 'rgba(99,42,176,0.18)' : 'rgba(168,85,247,0.08)',
+        ]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
+      {/* Borda sutil pra dar o "frame" do vidro. */}
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: isDarkMode ? 'rgba(168,85,247,0.40)' : 'rgba(168,85,247,0.20)',
+          },
+        ]}
+        pointerEvents="none"
+      />
       <View style={styles.selectionCardContent}>
         <Text style={styles.selectionIcon}>{icon}</Text>
         <View style={styles.selectionInfo}>
@@ -635,7 +687,24 @@ export default function MatricularAlunoScreen({ navigation, route }) {
           </Text>
         </View>
       </View>
-      <Text style={[styles.selectionArrow, { color: theme.textSecondary }]}>{'>'}</Text>
+      {/* Botão "Selecionar" — mesmo look vidro da cortina. */}
+      <TouchableOpacity
+        style={[
+          styles.selectionSelectBtn,
+          {
+            backgroundColor: isDarkMode
+              ? 'rgba(168,85,247,0.20)'
+              : 'rgba(139,61,255,0.10)',
+            borderColor: theme.primary,
+          },
+        ]}
+        onPress={onPress}
+        activeOpacity={0.6}
+      >
+        <Text style={[styles.selectionSelectBtnText, { color: theme.primary }]}>
+          Selecionar
+        </Text>
+      </TouchableOpacity>
     </TouchableOpacity>
   );
 
@@ -648,7 +717,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
       onRequestClose={() => setShowAlunoModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: modalBg }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Selecionar Aluno
@@ -683,7 +752,14 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                   key={aluno.id}
                   style={[
                     styles.modalItem,
-                    { backgroundColor: isSelected ? theme.primary + '20' : theme.background },
+                    {
+                      backgroundColor: isSelected
+                        ? (isDarkMode ? 'rgba(168,85,247,0.25)' : 'rgba(139,61,255,0.12)')
+                        : (isDarkMode ? 'rgba(168,85,247,0.08)' : 'rgba(255,255,255,0.7)'),
+                      borderColor: isSelected
+                        ? theme.primary
+                        : (isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)'),
+                    },
                   ]}
                   onPress={() => {
                     setSelectedAluno(aluno);
@@ -691,7 +767,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                   }}
                 >
                   {aluno.foto_perfil_url ? (
-                    <Image source={{ uri: aluno.foto_perfil_url }} style={styles.modalItemAvatar} />
+                    <Image source={{ uri: resolveFotoUrl(aluno.foto_perfil_url) }} style={styles.modalItemAvatar} />
                   ) : (
                     <View style={[styles.modalItemAvatarPlaceholder, { backgroundColor: theme.primary }]}>
                       <Text style={styles.modalItemIniciais}>
@@ -705,11 +781,32 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                       {aluno.email}
                     </Text>
                   </View>
-                  {isSelected && (
-                    <View style={[styles.checkMark, { backgroundColor: theme.success }]}>
-                      <Text style={styles.checkMarkText}>ok</Text>
-                    </View>
-                  )}
+                  {/* Botão "Selecionar" com look vidro (mesma convenção da
+                      cortina de instrutoras). */}
+                  <TouchableOpacity
+                    style={[
+                      styles.alunoSelectBtn,
+                      {
+                        backgroundColor: isSelected
+                          ? (isDarkMode ? 'rgba(48,209,88,0.18)' : 'rgba(48,209,88,0.15)')
+                          : (isDarkMode ? 'rgba(168,85,247,0.20)' : 'rgba(139,61,255,0.10)'),
+                        borderColor: isSelected ? theme.success : theme.primary,
+                      },
+                    ]}
+                    onPress={() => {
+                      setSelectedAluno(aluno);
+                      setShowAlunoModal(false);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.alunoSelectBtnText,
+                        { color: isSelected ? theme.success : theme.primary },
+                      ]}
+                    >
+                      {isSelected ? '✓ Selecionada' : 'Selecionar'}
+                    </Text>
+                  </TouchableOpacity>
                 </TouchableOpacity>
               );
             })}
@@ -736,7 +833,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
       onRequestClose={() => setShowPlanoModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: modalBg }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Selecionar Plano
@@ -758,14 +855,41 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                   key={plano.id}
                   style={[
                     styles.planoCard,
-                    { backgroundColor: isSelected ? theme.primary + '15' : theme.background },
-                    isSelected && { borderColor: theme.primary, borderWidth: 2 },
+                    isSelected && { borderColor: theme.primary },
                   ]}
                   onPress={() => {
                     setSelectedPlano(plano);
                     setShowPlanoModal(false);
                   }}
                 >
+                  {/* Fundo "vidro fosco" roxo com leve reflexo. */}
+                  <LinearGradient
+                    colors={[
+                      isSelected
+                        ? (isDarkMode ? 'rgba(168,85,247,0.28)' : 'rgba(139,61,255,0.14)')
+                        : (isDarkMode ? 'rgba(168,85,247,0.10)' : 'rgba(255,255,255,0.7)'),
+                      isDarkMode ? 'rgba(139,61,255,0.06)' : 'rgba(168,85,247,0.04)',
+                    ]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={StyleSheet.absoluteFill}
+                    pointerEvents="none"
+                  />
+                  {/* Borda hairline (frame do vidro). */}
+                  <View
+                    style={[
+                      StyleSheet.absoluteFill,
+                      {
+                        borderRadius: 14,
+                        borderWidth: isSelected ? 1.5 : StyleSheet.hairlineWidth,
+                        borderColor: isSelected
+                          ? theme.primary
+                          : (isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)'),
+                      },
+                    ]}
+                    pointerEvents="none"
+                  />
+
                   <View style={styles.planoHeader}>
                     <Text style={[styles.planoNome, { color: theme.text }]}>{plano.nome}</Text>
                     <View style={[styles.planoBadge, { backgroundColor: theme.purple + '20' }]}>
@@ -804,7 +928,31 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                     </View>
                   </View>
 
-                  <View style={[styles.planoValorContainer, { backgroundColor: theme.success + '15' }]}>
+                  <View style={styles.planoValorContainer}>
+                    {/* Fundo vidro verde (vidro fosco translúcido). */}
+                    <LinearGradient
+                      colors={[
+                        isDarkMode ? 'rgba(48,209,88,0.20)' : 'rgba(48,209,88,0.18)',
+                        isDarkMode ? 'rgba(48,209,88,0.10)' : 'rgba(48,209,88,0.10)',
+                      ]}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={StyleSheet.absoluteFill}
+                      pointerEvents="none"
+                    />
+                    <View
+                      style={[
+                        StyleSheet.absoluteFill,
+                        {
+                          borderRadius: 10,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: isDarkMode
+                            ? 'rgba(48,209,88,0.40)'
+                            : 'rgba(48,209,88,0.20)',
+                        },
+                      ]}
+                      pointerEvents="none"
+                    />
                     <Text style={[styles.planoValor, { color: theme.success }]}>
                       {formatCurrency(plano.valor_total)}
                     </Text>
@@ -858,7 +1006,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
       onRequestClose={() => setShowInstrutoraModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: modalBg }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Selecionar Horarios
@@ -885,7 +1033,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                   {/* Cabecalho da instrutora */}
                   <View style={[styles.instrutoraHeader, { backgroundColor: theme.primary + '10' }]}>
                     {instrutora.foto_perfil_url ? (
-                      <Image source={{ uri: instrutora.foto_perfil_url }} style={styles.instrutoraAvatar} />
+                      <Image source={{ uri: resolveFotoUrl(instrutora.foto_perfil_url) }} style={styles.instrutoraAvatar} />
                     ) : (
                       <View style={[styles.instrutoraAvatarPlaceholder, { backgroundColor: theme.primary }]}>
                         <Text style={styles.instrutoraIniciais}>{nome[0]?.toUpperCase()}</Text>
@@ -910,8 +1058,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                           key={horarioData.atribuicaoId}
                           style={[
                             styles.horarioItem,
-                            { backgroundColor: isSelected ? theme.success + '15' : theme.background },
-                            isSelected && { borderColor: theme.success, borderWidth: 2 },
+                            isSelected && { borderColor: theme.success },
                             isFull && !isSelected && { opacity: 0.5 },
                           ]}
                           onPress={() => {
@@ -921,9 +1068,15 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                             }
 
                             // Validar limite de horarios baseado no plano
-                            const limiteHorarios = selectedPlano?.tipo === 'fixo'
-                              ? selectedPlano.vezes_por_semana
-                              : null;
+                            let limiteHorarios = null;
+                            let tipoLimite = 'aulas';
+                            if (selectedPlano?.tipo === 'fixo') {
+                              limiteHorarios = selectedPlano.vezes_por_semana;
+                              tipoLimite = 'aula(s) por semana';
+                            } else if (selectedPlano?.tipo === 'rotativo') {
+                              limiteHorarios = selectedPlano.quantidade_aulas;
+                              tipoLimite = 'aula(s) no total';
+                            }
 
                             const atribuicaoData = {
                               id: horarioData.atribuicaoId,
@@ -937,10 +1090,10 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                               setSelectedAtribuicoes(prev => prev.filter(a => a.id !== horarioData.atribuicaoId));
                             } else {
                               // Verificar se ja atingiu o limite
-                              if (limiteHorarios && selectedAtribuicoes.length >= limiteHorarios) {
+                              if (limiteHorarios !== null && selectedAtribuicoes.length >= limiteHorarios) {
                                 Alert.alert(
-                                  'Limite de Horarios',
-                                  `O plano "${selectedPlano.nome}" permite apenas ${limiteHorarios} aula(s) por semana. Remova um horario antes de adicionar outro.`
+                                  'Limite de Horários Atingido',
+                                  `O plano "${selectedPlano.nome}" permite um máximo de ${limiteHorarios} ${tipoLimite}. Remova um horário antes de adicionar outro.`
                                 );
                                 return;
                               }
@@ -948,6 +1101,38 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                             }
                           }}
                         >
+                          {/* Fundo "vidro fosco" — roxo neutro normal, verde
+                              translúcido quando selecionado. */}
+                          <LinearGradient
+                            colors={
+                              isSelected
+                                ? [
+                                    isDarkMode ? 'rgba(48,209,88,0.22)' : 'rgba(48,209,88,0.18)',
+                                    isDarkMode ? 'rgba(48,209,88,0.10)' : 'rgba(48,209,88,0.08)',
+                                  ]
+                                : [
+                                    isDarkMode ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.7)',
+                                    isDarkMode ? 'rgba(139,61,255,0.10)' : 'rgba(168,85,247,0.04)',
+                                  ]
+                            }
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 1 }}
+                            style={StyleSheet.absoluteFill}
+                            pointerEvents="none"
+                          />
+                          <View
+                            style={[
+                              StyleSheet.absoluteFill,
+                              {
+                                borderRadius: 8,
+                                borderWidth: isSelected ? 1.5 : StyleSheet.hairlineWidth,
+                                borderColor: isSelected
+                                  ? theme.success
+                                  : (isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)'),
+                              },
+                            ]}
+                            pointerEvents="none"
+                          />
                           <View style={styles.horarioInfo}>
                             <Text style={[styles.horarioDia, { color: theme.text }]}>
                               {horarioData.diaNome}
@@ -990,34 +1175,24 @@ export default function MatricularAlunoScreen({ navigation, route }) {
           </ScrollView>
 
           {/* Resumo de selecao com limite */}
-          {selectedPlano && (
-            <View style={[
-              styles.selectionSummary,
-              {
-                backgroundColor: selectedAtribuicoes.length > 0
-                  ? (selectedPlano.tipo === 'fixo' && selectedAtribuicoes.length === selectedPlano.vezes_por_semana
-                    ? theme.success + '15'
-                    : theme.warning + '15')
-                  : theme.background
-              }
-            ]}>
-              <Text style={[
-                styles.selectionSummaryText,
-                {
-                  color: selectedAtribuicoes.length > 0
-                    ? (selectedPlano.tipo === 'fixo' && selectedAtribuicoes.length === selectedPlano.vezes_por_semana
-                      ? theme.success
-                      : theme.warning)
-                    : theme.textSecondary
-                }
-              ]}>
-                {selectedAtribuicoes.length} de {selectedPlano.tipo === 'fixo' ? selectedPlano.vezes_por_semana : 'N'} horario(s) selecionado(s)
-                {selectedPlano.tipo === 'fixo' && selectedAtribuicoes.length < selectedPlano.vezes_por_semana && (
-                  ` (faltam ${selectedPlano.vezes_por_semana - selectedAtribuicoes.length})`
-                )}
-              </Text>
-            </View>
-          )}
+          {selectedPlano && (() => {
+            const limite = selectedPlano.tipo === 'fixo' ? selectedPlano.vezes_por_semana : selectedPlano.quantidade_aulas;
+            if (!limite) return null;
+
+            const atingiuLimite = selectedAtribuicoes.length >= limite;
+            const corBase = atingiuLimite ? theme.success : theme.warning;
+            const corTexto = selectedAtribuicoes.length > 0 ? corBase : theme.textSecondary;
+            const corFundo = selectedAtribuicoes.length > 0 ? `${corBase}15` : theme.background;
+
+            return (
+              <View style={[styles.selectionSummary, { backgroundColor: corFundo }]}>
+                <Text style={[styles.selectionSummaryText, { color: corTexto }]}>
+                  {selectedAtribuicoes.length} de {limite} horário(s) selecionado(s)
+                  {selectedAtribuicoes.length < limite && ` (faltam ${limite - selectedAtribuicoes.length})`}
+                </Text>
+              </View>
+            );
+          })()}
 
           <TouchableOpacity
             style={[styles.modalButton, { backgroundColor: theme.primary }]}
@@ -1042,7 +1217,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
       }}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: modalBg }]}>
           <View style={styles.successContainer}>
             <View style={[styles.successIcon, { backgroundColor: theme.success + '20' }]}>
               <Text style={styles.successIconText}>ok</Text>
@@ -1122,6 +1297,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
   if (loading) {
     return (
       <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
@@ -1135,6 +1311,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}
@@ -1278,11 +1455,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
             <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
               Valor Pago (R$)
             </Text>
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: theme.background, color: theme.text, borderColor: theme.border },
-              ]}
+            <GlassInput
               value={valorPago}
               onChangeText={setValorPago}
               placeholder="0.00"
@@ -1297,13 +1470,31 @@ export default function MatricularAlunoScreen({ navigation, route }) {
               Data de Inicio
             </Text>
             <TouchableOpacity
-              style={[
-                styles.dateInput,
-                { backgroundColor: theme.background, borderColor: theme.border },
-              ]}
+              style={styles.dateInput}
               onPress={() => setShowDatePicker(true)}
               activeOpacity={0.7}
             >
+              <LinearGradient
+                colors={[
+                  isDarkMode ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.7)',
+                  isDarkMode ? 'rgba(139,61,255,0.08)' : 'rgba(168,85,247,0.04)',
+                ]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    borderRadius: 12,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)',
+                  },
+                ]}
+                pointerEvents="none"
+              />
               <Text style={{ color: theme.text }}>{formatDate(dataInicio)}</Text>
               <Text style={{ fontSize: 20 }}>📅</Text>
             </TouchableOpacity>
@@ -1313,11 +1504,17 @@ export default function MatricularAlunoScreen({ navigation, route }) {
                 value={dataInicio}
                 mode="date"
                 display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                // Força o picker a ficar CLARO independente do tema do app
+                // (no iOS, sem isso o spinner herda o tema e fica preto
+                // em dark mode, ilegível).
+                themeVariant="light"
                 minimumDate={new Date()}
                 onChange={(event, selectedDate) => {
-                  setShowDatePicker(Platform.OS === 'ios');
+                  // iOS spinner: NÃO precisa clicar OK — basta parar
+                  // no dia/ano que o onChange dispara com o selectedDate.
+                  // Fechamos o picker e já gravamos a data.
+                  setShowDatePicker(false);
                   if (selectedDate) {
-                    // Garantir que a data nao seja passada
                     const today = new Date();
                     today.setHours(0, 0, 0, 0);
                     if (selectedDate >= today) {
@@ -1337,12 +1534,28 @@ export default function MatricularAlunoScreen({ navigation, route }) {
               <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
                 Data de Termino (calculada)
               </Text>
-              <View
-                style={[
-                  styles.dateInput,
-                  { backgroundColor: theme.background, borderColor: theme.border, opacity: 0.7 },
-                ]}
-              >
+              <View style={[styles.dateInput, { opacity: 0.7 }]}>
+                <LinearGradient
+                  colors={[
+                    isDarkMode ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.7)',
+                    isDarkMode ? 'rgba(139,61,255,0.08)' : 'rgba(168,85,247,0.04)',
+                  ]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={StyleSheet.absoluteFill}
+                  pointerEvents="none"
+                />
+                <View
+                  style={[
+                    StyleSheet.absoluteFill,
+                    {
+                      borderRadius: 12,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)',
+                    },
+                  ]}
+                  pointerEvents="none"
+                />
                 <Text style={{ color: theme.text }}>
                   {formatDate(calcularDataFim(dataInicio, selectedPlano))}
                 </Text>
@@ -1355,11 +1568,7 @@ export default function MatricularAlunoScreen({ navigation, route }) {
             <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
               Observacoes (opcional)
             </Text>
-            <TextInput
-              style={[
-                styles.textArea,
-                { backgroundColor: theme.background, color: theme.text, borderColor: theme.border },
-              ]}
+            <GlassInput
               value={observacoes}
               onChangeText={setObservacoes}
               placeholder="Alguma observacao sobre a matricula..."
@@ -1370,23 +1579,30 @@ export default function MatricularAlunoScreen({ navigation, route }) {
           </View>
         </View>
 
-        {/* Botao de salvar */}
+        {/* Botao de salvar — gradiente roxo + ícone ✅ + label top. */}
         <TouchableOpacity
-          style={[
-            styles.saveButton,
-            { backgroundColor: theme.primary },
-            saving && { opacity: 0.7 },
-          ]}
+          style={styles.saveButton}
           onPress={handleCriarMatricula}
           disabled={saving}
+          activeOpacity={0.85}
         >
+          <LinearGradient
+            colors={[
+              isDarkMode ? 'rgba(168,85,247,1.0)' : '#8b3dff',
+              isDarkMode ? 'rgba(139,61,255,1.0)' : '#6b2cd0',
+            ]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
           {saving ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <>
-              <Text style={styles.saveButtonIcon}>ok</Text>
-              <Text style={styles.saveButtonText}>Finalizar Matricula</Text>
-            </>
+            <View style={styles.saveButtonContent}>
+              <Text style={styles.saveButtonIcon}>✅</Text>
+              <Text style={styles.saveButtonText}>Finalizar Matrícula</Text>
+            </View>
           )}
         </TouchableOpacity>
 
@@ -1423,7 +1639,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -1479,12 +1695,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 16,
-    borderRadius: 12,
+    borderRadius: 14,
+    overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   selectionCardContent: {
@@ -1514,6 +1731,19 @@ const styles = StyleSheet.create({
 
   selectionArrow: {
     fontSize: 24,
+  },
+
+  selectionSelectBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    marginLeft: 10,
+    borderWidth: 1,
+  },
+
+  selectionSelectBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
 
   // Preview do plano
@@ -1599,40 +1829,56 @@ const styles = StyleSheet.create({
 
   input: {
     height: 48,
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 12,
     paddingHorizontal: 16,
     fontSize: 16,
   },
 
+  // Wrapper que abriga o gradiente de vidro + a borda hairline (overlay)
+  // + o TextInput real por cima (background transparente).
+  inputGlassWrap: {
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+
   dateInput: {
     height: 48,
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 12,
     paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    overflow: 'hidden',
   },
 
   textArea: {
-    minHeight: 80,
-    borderRadius: 8,
-    borderWidth: 1,
+    minHeight: 100,
+    borderRadius: 12,
     paddingHorizontal: 16,
     paddingTop: 12,
+    paddingBottom: 12,
     fontSize: 16,
     textAlignVertical: 'top',
   },
 
   // Botao salvar
   saveButton: {
+    borderRadius: 14,
+    marginTop: 28,
+    overflow: 'hidden',
+    shadowColor: '#8b3dff',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 0,
+  },
+
+  saveButtonContent: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 16,
-    borderRadius: 12,
-    marginTop: 24,
+    paddingVertical: 18,
+    paddingHorizontal: 16,
   },
 
   saveButtonIcon: {
@@ -1731,8 +1977,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 12,
-    borderRadius: 12,
+    borderRadius: 14,
     marginBottom: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+
+  alunoSelectBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    marginLeft: 10,
+  },
+
+  alunoSelectBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
 
   modalItemAvatar: {
@@ -1795,10 +2054,11 @@ const styles = StyleSheet.create({
   // Plano card
   planoCard: {
     padding: 16,
-    borderRadius: 12,
+    borderRadius: 14,
     marginBottom: 12,
     borderWidth: 1,
     borderColor: 'transparent',
+    overflow: 'hidden',
   },
 
   planoHeader: {
@@ -1846,10 +2106,11 @@ const styles = StyleSheet.create({
 
   planoValorContainer: {
     padding: 12,
-    borderRadius: 8,
+    borderRadius: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    overflow: 'hidden',
   },
 
   planoValor: {
@@ -1920,6 +2181,7 @@ const styles = StyleSheet.create({
     marginLeft: 20,
     borderWidth: 1,
     borderColor: 'transparent',
+    overflow: 'hidden',
   },
 
   horarioInfo: {

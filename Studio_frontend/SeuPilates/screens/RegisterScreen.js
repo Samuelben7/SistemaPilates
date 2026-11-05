@@ -3,18 +3,21 @@ import {
   StyleSheet,
   View,
   Text,
-  TextInput,
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   Alert,
-  ActivityIndicator,
   Image,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useTheme } from '../contexts/ThemeContext';
 import { register } from '../services/apiService';
+import AuthBackground from '../components/glass/AuthBackground';
+import GlassCard from '../components/glass/GlassCard';
+import GlassInput from '../components/glass/GlassInput';
+import GlowButton from '../components/glass/GlowButton';
+import { BRAND } from '../components/glass/palette';
 
 export default function RegisterScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme } = useTheme();
@@ -22,7 +25,9 @@ export default function RegisterScreen({ navigation }) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [focusedInput, setFocusedInput] = useState(null);
+
+  const textColor = isDarkMode ? '#ffffff' : theme.text;
+  const subColor = isDarkMode ? 'rgba(255,255,255,0.7)' : theme.textSecondary;
 
   const handleRegister = async () => {
     if (!email || !password || !confirmPassword) {
@@ -65,147 +70,91 @@ export default function RegisterScreen({ navigation }) {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.container, { backgroundColor: theme.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <AuthBackground>
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Logo + Header */}
+          <View style={styles.header}>
+            <Image
+              source={require('../assets/logo.png')}
+              style={styles.logo}
+              resizeMode="contain"
+            />
+            <Text style={[styles.title, { color: textColor }]}>
+              Bem-vindo! 🧘‍♀️
+            </Text>
+            <Text style={[styles.subtitle, { color: subColor }]}>
+              Cadastre seu estúdio de Pilates
+            </Text>
+          </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={[styles.title, { color: theme.text }]}>
-            Bem-vindo! 🧘‍♀️
-          </Text>
-          <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-            Cadastre seu estúdio de Pilates
-          </Text>
-        </View>
-
-        {/* 🔽 ESPAÇAMENTO EXTRA DOS INPUTS */}
-        <View style={styles.formSpacing}>
-          {/* Email */}
-          <View style={styles.inputBlock}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>Email</Text>
-            <TextInput
-              style={[
-                styles.inputLine,
-                {
-                  color: theme.text,
-                  borderBottomColor:
-                    focusedInput === 'email'
-                      ? theme.primary
-                      : theme.border,
-                },
-              ]}
+          {/* Card de vidro */}
+          <GlassCard>
+            <GlassInput
+              label="Email"
+              icon="📧"
               placeholder="seu@email.com"
-              placeholderTextColor={theme.textSecondary}
               value={email}
               onChangeText={setEmail}
-              onFocus={() => setFocusedInput('email')}
-              onBlur={() => setFocusedInput(null)}
               autoCapitalize="none"
               keyboardType="email-address"
             />
-          </View>
 
-          {/* Senha */}
-          <View style={styles.inputBlock}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>Senha</Text>
-            <TextInput
-              style={[
-                styles.inputLine,
-                {
-                  color: theme.text,
-                  borderBottomColor:
-                    focusedInput === 'password'
-                      ? theme.primary
-                      : theme.border,
-                },
-              ]}
+            <GlassInput
+              label="Senha"
+              icon="🔒"
               placeholder="Mínimo 6 caracteres"
-              placeholderTextColor={theme.textSecondary}
               value={password}
               onChangeText={setPassword}
               secureTextEntry
-              onFocus={() => setFocusedInput('password')}
-              onBlur={() => setFocusedInput(null)}
             />
-          </View>
 
-          {/* Confirmar senha */}
-          <View style={styles.inputBlock}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Confirmar senha
-            </Text>
-            <TextInput
-              style={[
-                styles.inputLine,
-                {
-                  color: theme.text,
-                  borderBottomColor:
-                    focusedInput === 'confirm'
-                      ? theme.primary
-                      : theme.border,
-                },
-              ]}
+            <GlassInput
+              label="Confirmar senha"
+              icon="🔐"
               placeholder="Digite novamente"
-              placeholderTextColor={theme.textSecondary}
               value={confirmPassword}
               onChangeText={setConfirmPassword}
               secureTextEntry
-              onFocus={() => setFocusedInput('confirm')}
-              onBlur={() => setFocusedInput(null)}
             />
-          </View>
 
-          {/* Botão */}
-          <TouchableOpacity
-            style={[styles.button, { backgroundColor: theme.primary }]}
-            onPress={handleRegister}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.buttonText}>Cadastrar Estúdio</Text>
-            )}
-          </TouchableOpacity>
+            <GlowButton
+              title="Cadastrar Estúdio"
+              onPress={handleRegister}
+              loading={loading}
+              style={styles.button}
+            />
 
-          {/* Login */}
-          <TouchableOpacity
-            style={styles.linkContainer}
-            onPress={() => navigation.navigate('Login')}
-          >
-            <Text style={{ color: theme.textSecondary }}>
-              Já tem conta?{' '}
-              <Text style={{ color: theme.primary, fontWeight: '600' }}>
-                Entrar
+            <TouchableOpacity
+              style={styles.linkContainer}
+              onPress={() => navigation.navigate('Login')}
+            >
+              <Text style={{ color: subColor }}>
+                Já tem conta?{' '}
+                <Text style={{ color: BRAND.glow, fontWeight: '700' }}>
+                  Entrar
+                </Text>
               </Text>
+            </TouchableOpacity>
+          </GlassCard>
+
+          {/* Dark mode */}
+          <TouchableOpacity style={styles.themeToggle} onPress={toggleTheme}>
+            <Text style={{ color: subColor, fontWeight: '600' }}>
+              {isDarkMode ? '☀️ Modo Claro' : '🌙 Modo Escuro'}
             </Text>
           </TouchableOpacity>
-        </View>
-
-        {/* 🔽 LOGO NO FOOTER */}
-        <View style={styles.footer}>
-          <Image
-            source={require('../assets/logo.png')}
-            style={styles.logo}
-            resizeMode="contain"
-          />
-        </View>
-
-        {/* Dark mode */}
-        <TouchableOpacity
-          style={styles.themeToggle}
-          onPress={toggleTheme}
-        >
-          <Text style={{ color: theme.text }}>
-            {isDarkMode ? '☀️ Modo Claro' : '🌙 Modo Escuro'}
-          </Text>
-        </TouchableOpacity>
-      </ScrollView>
-    </KeyboardAvoidingView>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </AuthBackground>
   );
 }
 
@@ -213,79 +162,44 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
 
   scrollContent: {
+    flexGrow: 1,
     padding: 24,
-    paddingTop: 60,
+    paddingTop: 96,
+    paddingBottom: 48,
   },
 
   header: {
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 28,
+  },
+
+  logo: {
+    width: 210,
+    height: 140,
+    marginBottom: 4,
   },
 
   title: {
-    fontSize: 32,
+    fontSize: 30,
     fontWeight: 'bold',
   },
 
   subtitle: {
-    fontSize: 16,
+    fontSize: 15,
     marginTop: 6,
   },
 
-  /** 🔽 AQUI DESCEMOS OS INPUTS */
-  formSpacing: {
-    marginTop: 70,
-  },
-
-  inputBlock: {
-    marginBottom: 32,
-  },
-
-  label: {
-    fontSize: 14,
-    fontWeight: '600',
-    marginBottom: 6,
-  },
-
-  inputLine: {
-    height: 44,
-    fontSize: 16,
-    borderBottomWidth: 1.5,
-    paddingVertical: 6,
-  },
-
   button: {
-    height: 54,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 10,
-  },
-
-  buttonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '700',
+    marginTop: 6,
   },
 
   linkContainer: {
-    marginTop: 24,
+    marginTop: 22,
     alignItems: 'center',
-  },
-
-  footer: {
-    marginTop: 40,
-    alignItems: 'center',
-    
-  },
-
-  logo: {
-    width: 60,
-    height: 60,
   },
 
   themeToggle: {
-    marginTop: 24,
+    marginTop: 28,
     alignItems: 'center',
   },
 });

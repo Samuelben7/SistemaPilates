@@ -1,0 +1,8 @@
+.git
+.env
+target
+media
+logs
+rust-toolchain.toml
+*.log
+2026-*.txt

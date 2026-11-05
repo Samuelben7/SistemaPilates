@@ -19,6 +19,8 @@ pub enum ApiError {
     NotFound(String),
     #[error("Conflict: {0}")]
     Conflict(String),
+    #[error("Unprocessable Entity: {0}")]
+    UnprocessableEntity(String),
     #[error("Internal: {0}")]
     Internal(String),
 }
@@ -40,6 +42,9 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, json!({"error": m})),
             ApiError::NotFound(m) => (StatusCode::NOT_FOUND, json!({"error": m})),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, json!({"error": m})),
+            ApiError::UnprocessableEntity(m) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, json!({"error": m}))
+            }
             ApiError::Internal(m) => {
                 tracing::error!(error = %m, "internal");
                 (

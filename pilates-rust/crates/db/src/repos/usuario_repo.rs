@@ -62,9 +62,10 @@ impl UsuarioRepo {
                 password, last_login, is_superuser, first_name, last_name,
                 is_staff, is_active, date_joined, email, cpf_cnpj, tipo,
                 data_nascimento, cep, estado, bairro, numero, complemento,
-                foto_perfil, estudio_id
+                foto_perfil, estudio_id, must_change_password,
+                activation_token, activation_expires
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
             RETURNING *
             "#,
         )
@@ -87,8 +88,54 @@ impl UsuarioRepo {
         .bind(&u.complemento)
         .bind(&u.foto_perfil)
         .bind(u.estudio_id)
+        .bind(u.must_change_password)
+        .bind(&u.activation_token)
+        .bind(u.activation_expires)
         .fetch_one(&self.ctx.pool)
         .await
+    }
+
+    /// Marca `must_change_password=false` (após usuário redefinir).
+    pub async fn clear_must_change_password(&self, id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE usuario SET must_change_password = FALSE WHERE id = $1")
+            .bind(id)
+            .execute(&self.ctx.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Atualiza senha (já com hash pronto).
+    pub async fn set_password(&self, id: i64, new_hash: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE usuario SET password = $1, must_change_password = FALSE WHERE id = $2")
+            .bind(new_hash)
+            .bind(id)
+            .execute(&self.ctx.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Ativa conta via token HMAC.
+    pub async fn activate_by_token(&self, token: &str) -> Result<Option<DbUsuario>, sqlx::Error> {
+        sqlx::query_as::<_, DbUsuario>(
+            "SELECT * FROM usuario
+             WHERE activation_token = $1 AND activation_expires > NOW()
+             LIMIT 1",
+        )
+        .bind(token)
+        .fetch_optional(&self.ctx.pool)
+        .await
+    }
+
+    /// Consome o token (limpa activation_token) e ativa.
+    pub async fn consume_activation_token(&self, user_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE usuario SET is_active = TRUE, activation_token = NULL,
+             activation_expires = NULL WHERE id = $1",
+        )
+        .bind(user_id)
+        .execute(&self.ctx.pool)
+        .await?;
+        Ok(())
     }
 
     /// Atualiza senha (após re-hash no login).

@@ -7,15 +7,30 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
-  Image,
   Modal,
   TextInput,
   RefreshControl,
+  Share,
+  Switch,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
 import { useFocusEffect } from '@react-navigation/native';
+import { databaseService, syncService } from '../services/database';
+import {
+  resolveFotoUrl,
+  fetchList,
+  fetchDetail,
+  createResource,
+  patchResource,
+  deleteResource,
+  apiPost,
+} from '../services/apiService';
+import { API_ENDPOINTS } from '../config/api';
 
 export default function MatriculasScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme: baseTheme } = useTheme();
@@ -37,6 +52,12 @@ export default function MatriculasScreen({ navigation }) {
   // Modal de detalhes
   const [selectedMatricula, setSelectedMatricula] = useState(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
+  // Cobrança Asaas — 'rapida' (link, aluno preenche) | 'avulsa' | 'recorrente'
+  const [cobrancaLoading, setCobrancaLoading] = useState(false);
+  const [cobrancaModo, setCobrancaModo] = useState('rapida');
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [cobrancaStatus, setCobrancaStatus] = useState(null);
+  const [asaasAtivo, setAsaasAtivo] = useState(false);
 
   // Modal de edição de horários
   const [showEditModal, setShowEditModal] = useState(false);
@@ -55,7 +76,9 @@ export default function MatriculasScreen({ navigation }) {
     purple: isDarkMode ? '#bf5af2' : '#af52de',
   };
 
-  const API_URL = 'http://192.168.1.114:8000/api';
+
+  const CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 horas
+  const CACHE_KEY = '@matriculas_last_fetch';
 
   // Recarregar quando a tela ganhar foco
   useFocusEffect(
@@ -64,68 +87,104 @@ export default function MatriculasScreen({ navigation }) {
     }, [])
   );
 
-  const loadData = async () => {
+  /**
+   * Carrega dados do banco local (SQLite)
+   */
+  const loadDataFromLocal = async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
+      console.log('🌐 Carregando dados da API (sem cache local)...');
 
-      const [matriculasRes, planosRes, instrutorasRes, atribuicoesRes, matriculasHorariosRes] = await Promise.all([
-        fetch(`${API_URL}/matriculas_plano/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/planos/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/instrutoras/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/atribuicoes_instrutoras/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
-        fetch(`${API_URL}/matriculas/`, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        }),
+      // Tudo DIRETO da API, escopado por estúdio.
+      const eid = await AsyncStorage.getItem('@estudioId');
+      const p = eid ? { estudio_id: eid, estudio: eid } : null;
+      const [mpRes, planosRes, instrRes, atribRes, mhRes, asaasRes, regrasRes] = await Promise.all([
+        fetchList(API_ENDPOINTS.MATRICULAS_PLANO.BASE, p),
+        fetchList(API_ENDPOINTS.PLANOS.BASE, p),
+        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE, p),
+        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE, p),
+        fetchList('/matriculas/', p),
+        fetchDetail('/finance/asaas-credential/'),
+        eid ? fetchDetail(`/estudios/${eid}/regras/`) : Promise.resolve({ success: false }),
       ]);
+      const matriculasLocal = mpRes.success ? (mpRes.data || []) : [];
+      const planosLocal = planosRes.success ? (planosRes.data || []) : [];
+      const instrutorasLocal = instrRes.success ? (instrRes.data || []) : [];
+      const atribuicoesLocal = atribRes.success ? (atribRes.data || []) : [];
+      const matriculasHorariosLocal = mhRes.success ? (mhRes.data || []) : [];
 
-      if (matriculasRes.ok) {
-        const data = await matriculasRes.json();
-        setMatriculas(data);
-      }
+      // Enriquecer matrículas com horários vinculados
+      // CORREÇÃO: Apenas mostrar horários para matrículas ATIVAS
+      const matriculasEnriquecidas = matriculasLocal.map(mat => {
+        // Só vincular horários se a matrícula estiver ativa
+        let horariosVinculados = [];
 
-      if (planosRes.ok) {
-        const data = await planosRes.json();
-        setPlanos(data);
-      }
+        if (mat.status === 'ativo') {
+          // Buscar horários do aluno desta matrícula
+          const horariosAluno = matriculasHorariosLocal.filter(mh =>
+            String(mh.matricula_plano_id) === String(mat.id)
+          );
 
-      if (instrutorasRes.ok) {
-        const data = await instrutorasRes.json();
-        setInstrutoras(data);
-      }
+          console.log(`🔍 Matrícula ${mat.id} (aluno ${mat.aluno_id}): ${horariosAluno.length} horários encontrados`);
 
-      if (atribuicoesRes.ok) {
-        const data = await atribuicoesRes.json();
-        setAtribuicoes(data);
-      }
+          horariosVinculados = horariosAluno.map(mh => {
+            const atrib = atribuicoesLocal.find(a => a.id === mh.atribuicao_id);
+            const inst = instrutorasLocal.find(i => i.id === atrib?.instrutora_id);
 
-      if (matriculasHorariosRes.ok) {
-        const data = await matriculasHorariosRes.json();
-        console.log('📋 Matriculas Horarios carregadas:', data.length, data);
-        setMatriculasHorarios(data);
-      } else {
-        console.log('❌ Erro ao carregar matriculas horarios:', matriculasHorariosRes.status);
-      }
+            return {
+              id: mh.id,
+              atribuicao_id: mh.atribuicao_id,
+              instrutora_id: atrib?.instrutora_id,
+              instrutora_nome: inst ? `${inst.first_name || ''} ${inst.last_name || ''}`.trim() || inst.email : 'N/A',
+              dia_nome: atrib?.dia_nome || 'N/A',
+              horario_str: atrib?.horario_str || 'N/A',
+            };
+          });
+        }
 
+        return {
+          ...mat,
+          horarios_vinculados: horariosVinculados,
+        };
+      });
+
+      setMatriculas(matriculasEnriquecidas);
+      setPlanos(planosLocal);
+      setInstrutoras(instrutorasLocal);
+      setAtribuicoes(atribuicoesLocal);
+      setMatriculasHorarios(matriculasHorariosLocal);
+      setAsaasAtivo(
+        !!(asaasRes.success && asaasRes.data) &&
+        regrasRes.success &&
+        regrasRes.data?.billing_mode === 'asaas'
+      );
+
+      console.log(`✅ Dados locais carregados: ${matriculasEnriquecidas.length} matrículas`);
     } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-      Alert.alert('Erro', 'Falha ao carregar dados');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      console.error('❌ Erro ao carregar dados locais:', error);
     }
   };
 
-  const onRefresh = () => {
+  // Recarrega tudo da API (loadDataFromLocal já busca direto da API agora).
+  const syncFromAPI = loadDataFromLocal;
+
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      await loadDataFromLocal();
+    } catch (error) {
+      console.error('❌ Erro ao carregar dados:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /**
+   * Pull-to-refresh
+   */
+  const onRefresh = async () => {
     setRefreshing(true);
-    loadData();
+    await loadDataFromLocal();
+    setRefreshing(false);
   };
 
   // Funções auxiliares
@@ -171,16 +230,6 @@ export default function MatriculasScreen({ navigation }) {
     return labels[status] || status;
   };
 
-  // Buscar horários do aluno (comparação robusta para string/number)
-  const getHorariosDoAluno = (alunoId) => {
-    const result = matriculasHorarios.filter(m => {
-      // Comparação flexível (pode ser string ou number)
-      return String(m.aluno) === String(alunoId);
-    });
-    console.log(`🔍 Horarios do aluno ${alunoId}:`, result.length, result);
-    return result;
-  };
-
   // Filtrar matrículas
   const filteredMatriculas = matriculas.filter(mat => {
     const alunoNome = mat.aluno_nome?.toLowerCase() || '';
@@ -208,67 +257,171 @@ export default function MatriculasScreen({ navigation }) {
   // ========== AÇÕES ==========
 
   const handleChangeStatus = async (matriculaId, newStatus) => {
-    try {
-      const token = await AsyncStorage.getItem('@accessToken');
+    const result = await patchResource(`/matriculas_plano/${matriculaId}/`, {
+      status: newStatus,
+    });
 
-      const response = await fetch(`${API_URL}/matriculas_plano/${matriculaId}/`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ status: newStatus }),
-      });
-
-      if (response.ok) {
-        Alert.alert('Sucesso', `Status alterado para ${getStatusLabel(newStatus)}`);
-        loadData();
-        setShowDetailModal(false);
-      } else {
-        Alert.alert('Erro', 'Falha ao alterar status');
-      }
-    } catch (error) {
-      console.error('Erro:', error);
-      Alert.alert('Erro', 'Falha ao alterar status');
+    if (result.success) {
+      await AsyncStorage.setItem('@agenda_instrutoras_needs_sync', 'true');
+      Alert.alert('Sucesso', `Status alterado para ${getStatusLabel(newStatus)}`);
+      onRefresh();
+      setShowDetailModal(false);
+    } else {
+      Alert.alert('Erro', result.error || 'Falha ao alterar status');
     }
   };
 
-  const handleRenovar = async (matricula) => {
+  // Gera a cobrança Asaas da matrícula e oferece compartilhar o link com o aluno.
+  const gerarCobranca = async (matricula) => {
+    setCobrancaLoading(true);
+    const res = await apiPost(`/finance/matriculas/${matricula.id}/cobranca`, {
+      modo: cobrancaModo,
+    });
+    setCobrancaLoading(false);
+    if (res.success && res.data?.invoice_url) {
+      const link = res.data.invoice_url;
+      const msg =
+        res.data.modo === 'recorrente'
+          ? 'Assinatura mensal criada. Compartilhe o link da 1ª cobrança com o aluno.'
+          : res.data.modo === 'rapida'
+          ? 'Link de cobrança criado — o aluno preenche os dados e paga. Compartilhe.'
+          : 'Cobrança criada. Compartilhe o link com o aluno.';
+      Alert.alert(
+        'Cobrança criada ✅',
+        msg,
+        [
+          { text: 'Fechar', style: 'cancel' },
+          {
+            text: 'Compartilhar',
+            onPress: () =>
+              Share.share({ message: `Olá ${matricula.aluno_nome}! Pague sua matrícula aqui: ${link}` }),
+          },
+        ]
+      );
+    } else if (res.success) {
+      Alert.alert('Cobrança criada', 'Criada no Asaas, mas o link ainda não está disponível.');
+    } else {
+      Alert.alert('Ops', res.error || 'Não foi possível gerar a cobrança.');
+    }
+  };
+
+  // Registro manual de pagamento (dinheiro/PIX fora do Asaas). A renovação
+  // da vigência é feita pelo botão Renovar, com a nova data calculada no backend.
+  const registrarPagamentoManual = async (matricula) => {
     Alert.alert(
-      'Renovar Matrícula',
-      `Deseja renovar a matrícula de ${matricula.aluno_nome}?\n\nIsso irá criar uma nova matrícula com o mesmo plano a partir de amanhã.`,
+      'Registrar pagamento manual',
+      `Confirmar pagamento de R$ ${Number(matricula.valor_pago || 0).toFixed(2)} para ${matricula.aluno_nome}?`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
-          text: 'Renovar',
+          text: 'Confirmar',
           onPress: async () => {
-            try {
-              const token = await AsyncStorage.getItem('@accessToken');
-
-              const response = await fetch(`${API_URL}/matriculas_plano/${matricula.id}/renovar/`, {
-                method: 'POST',
-                headers: {
-                  'Authorization': `Bearer ${token}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  valor_pago: matricula.valor_pago,
-                }),
-              });
-
-              if (response.ok) {
-                Alert.alert('Sucesso', 'Matrícula renovada com sucesso!');
-                loadData();
-                setShowDetailModal(false);
-              } else {
-                const error = await response.json();
-                Alert.alert('Erro', error.detail || 'Falha ao renovar matrícula');
-              }
-            } catch (error) {
-              console.error('Erro:', error);
-              Alert.alert('Erro', 'Falha ao renovar matrícula');
+            const hoje = new Date().toISOString().split('T')[0];
+            const res = await createResource('/finance/manual-payments/', {
+              matricula_plano_id: matricula.id,
+              valor: Number(matricula.valor_pago || 0),
+              data_pagamento: hoje,
+              metodo: 'dinheiro',
+              observacoes: 'Pagamento registrado manualmente pelo estúdio',
+            });
+            if (res.success) {
+              Alert.alert('Pagamento registrado ✅', 'Agora use Renovar para estender a vigência.');
+              onRefresh();
+            } else {
+              Alert.alert('Ops', res.error || 'Não foi possível registrar o pagamento.');
             }
           },
+        },
+      ]
+    );
+  };
+
+  // Consulta no Asaas se a cobrança da matrícula já foi paga (pull, sem webhook).
+  const consultarStatusCobranca = async (matricula) => {
+    setStatusLoading(true);
+    setCobrancaStatus(null);
+    const res = await fetchDetail(`/finance/matriculas/${matricula.id}/cobranca/status`);
+    setStatusLoading(false);
+    if (res.success) {
+      setCobrancaStatus(res.data);
+      if (!res.data?.tem_cobranca) {
+        Alert.alert('Sem cobrança', 'Nenhuma cobrança Asaas foi gerada para esta matrícula ainda.');
+      }
+    } else {
+      Alert.alert('Ops', res.error || 'Não foi possível consultar o status.');
+    }
+  };
+
+  const executarRenovacao = async (matricula) => {
+    const result = await apiPost(
+      `/matriculas_plano/${matricula.id}/renovar/`,
+      { valor_pago: matricula.valor_pago }
+    );
+    if (result.success) {
+      Alert.alert('Sucesso', 'Matrícula renovada e valor lançado no financeiro.');
+      onRefresh();
+      setShowDetailModal(false);
+    } else {
+      Alert.alert('Erro', result.error || 'Falha ao renovar matrícula');
+    }
+  };
+
+  const gerarCobrancaRenovacao = async (matricula, modo = 'rapida') => {
+    setCobrancaLoading(true);
+    const res = await apiPost(`/finance/matriculas/${matricula.id}/cobranca`, {
+      modo,
+      billing_type: modo === 'recorrente' ? 'CREDIT_CARD' : 'PIX',
+    });
+    setCobrancaLoading(false);
+    if (res.success && res.data?.invoice_url) {
+      const link = res.data.invoice_url;
+      Alert.alert(
+        modo === 'recorrente' ? 'Assinatura criada' : 'Cobrança criada',
+        'O aluno deve pagar pelo link. A renovação será confirmada após o pagamento.',
+        [
+          { text: 'Fechar', style: 'cancel' },
+          {
+            text: 'Compartilhar',
+            onPress: () => Share.share({ message: `Olá ${matricula.aluno_nome}! Pague sua renovação aqui: ${link}` }),
+          },
+        ]
+      );
+    } else if (res.success) {
+      Alert.alert('Cobrança criada', 'O link ainda não está disponível.');
+    } else {
+      Alert.alert('Ops', res.error || 'Não foi possível gerar a cobrança.');
+    }
+  };
+
+  const handleRenovar = (matricula) => {
+    if (!asaasAtivo) {
+      Alert.alert(
+        'Renovar Matrícula',
+        `Confirmar renovação de ${matricula.aluno_nome}? O valor total será lançado no financeiro.`,
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: 'Renovar', onPress: () => executarRenovacao(matricula) },
+        ]
+      );
+      return;
+    }
+    Alert.alert(
+      'Renovar Matrícula',
+      'Como o aluno pagou?',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Pagamento manual', onPress: () => executarRenovacao(matricula) },
+        {
+          text: 'Cobrar no Asaas',
+          onPress: () => Alert.alert(
+            'Cobrança Asaas',
+            'Escolha a forma de cobrança. O cartão é sempre preenchido pelo aluno no checkout.',
+            [
+              { text: 'Cancelar', style: 'cancel' },
+              { text: 'PIX / link', onPress: () => gerarCobrancaRenovacao(matricula, 'rapida') },
+              { text: 'Cartão recorrente', onPress: () => gerarCobrancaRenovacao(matricula, 'recorrente') },
+            ]
+          ),
         },
       ]
     );
@@ -277,22 +430,22 @@ export default function MatriculasScreen({ navigation }) {
   // ========== EDITAR HORÁRIOS ==========
 
   const handleOpenEditModal = (matricula) => {
-    // Usar horarios_vinculados que vem direto da API
     const horariosAtuais = matricula.horarios_vinculados || [];
 
-    // Mapear para o formato de seleção
     const selecionados = horariosAtuais.map(h => ({
-      id: h.atribuicao_id, // ID da atribuição
-      matriculaId: h.id, // ID da matrícula de horário para poder deletar
+      id: h.atribuicao_id,
+      matriculaHorarioId: h.id,
       instrutora_id: h.instrutora_id,
       instrutora_nome: h.instrutora_nome,
       dia_nome: h.dia_nome,
       horario_str: h.horario_str,
     }));
 
-    console.log('✏️ Abrindo modal de edição com horários:', selecionados);
     setSelectedAtribuicoes(selecionados);
-    setShowEditModal(true);
+    // RN não empilha 2 modais: fecha o de detalhes antes de abrir o de edição,
+    // senão "clica e não aparece nada".
+    setShowDetailModal(false);
+    setTimeout(() => setShowEditModal(true), 250);
   };
 
   const handleSaveHorarios = async () => {
@@ -301,51 +454,43 @@ export default function MatriculasScreen({ navigation }) {
     setSaving(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      const alunoId = selectedMatricula.aluno;
+      const alunoId = selectedMatricula.aluno_id;
 
-      // Buscar horários atuais
-      const horariosAtuais = getHorariosDoAluno(alunoId);
-      const atribuicoesAtuais = horariosAtuais.map(h => h.atribuicao);
-      const atribuicoesNovas = selectedAtribuicoes.map(a => a.id);
+      const horariosAtuais = selectedMatricula.horarios_vinculados || [];
+      const atribuicoesAtuaisIds = horariosAtuais.map(h => h.atribuicao_id);
+      const atribuicoesNovasIds = selectedAtribuicoes.map(a => a.id);
 
-      // Encontrar o que remover e o que adicionar
-      const paraRemover = horariosAtuais.filter(h => !atribuicoesNovas.includes(h.atribuicao));
-      const paraAdicionar = atribuicoesNovas.filter(id => !atribuicoesAtuais.includes(id));
+      const paraRemover = horariosAtuais.filter(h => !atribuicoesNovasIds.includes(h.atribuicao_id));
+      const paraAdicionarIds = atribuicoesNovasIds.filter(id => !atribuicoesAtuaisIds.includes(id));
 
-      // Remover horários
-      for (const horario of paraRemover) {
-        await fetch(`${API_URL}/matriculas/${horario.id}/`, {
-          method: 'DELETE',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        });
+      const deletePromises = paraRemover.map(h =>
+        deleteResource(`/matriculas/${h.id}/`)
+      );
+
+      const addPromises = paraAdicionarIds.map(atribuicaoId =>
+        createResource('/matriculas/', {
+          aluno: alunoId,
+          atribuicao: atribuicaoId,
+          matricula_plano: selectedMatricula.id,
+        })
+      );
+
+      const results = await Promise.all([...deletePromises, ...addPromises]);
+      const failed = results.find(result => !result.success);
+      if (failed) {
+        throw new Error(failed.error || 'Falha ao atualizar um dos horários');
       }
 
-      // Adicionar novos horários
-      for (const atribuicaoId of paraAdicionar) {
-        await fetch(`${API_URL}/matriculas/`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            aluno: alunoId,
-            atribuicao: atribuicaoId,
-          }),
-        });
-      }
+      // Forçar a proxima tela de agenda a sincronizar
+      await AsyncStorage.setItem('@agenda_instrutoras_needs_sync', 'true');
 
       Alert.alert('Sucesso', 'Horários atualizados com sucesso!');
       setShowEditModal(false);
       setShowDetailModal(false);
-      loadData();
+      onRefresh(); // Força a atualização imediata da tela atual
 
     } catch (error) {
-      console.error('Erro:', error);
+      console.error('Erro ao salvar horários:', error);
       Alert.alert('Erro', 'Falha ao salvar horários');
     } finally {
       setSaving(false);
@@ -364,41 +509,16 @@ export default function MatriculasScreen({ navigation }) {
           text: 'Excluir',
           style: 'destructive',
           onPress: async () => {
-            try {
-              const token = await AsyncStorage.getItem('@accessToken');
+            const result = await deleteResource(
+              `/matriculas_plano/${matricula.id}/`
+            );
 
-              // Primeiro, remover os horários vinculados a este aluno
-              const horariosDoAluno = getHorariosDoAluno(matricula.aluno);
-              for (const horario of horariosDoAluno) {
-                await fetch(`${API_URL}/matriculas/${horario.id}/`, {
-                  method: 'DELETE',
-                  headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                  },
-                });
-              }
-
-              // Depois, deletar a matrícula do plano
-              const response = await fetch(`${API_URL}/matriculas_plano/${matricula.id}/`, {
-                method: 'DELETE',
-                headers: {
-                  'Authorization': `Bearer ${token}`,
-                  'Content-Type': 'application/json',
-                },
-              });
-
-              if (response.ok || response.status === 204) {
-                Alert.alert('Sucesso', 'Matrícula excluída com sucesso!');
-                setShowDetailModal(false);
-                loadData();
-              } else {
-                const error = await response.json();
-                Alert.alert('Erro', error.detail || 'Falha ao excluir matrícula');
-              }
-            } catch (error) {
-              console.error('Erro:', error);
-              Alert.alert('Erro', 'Falha ao excluir matrícula');
+            if (result.success) {
+              Alert.alert('Sucesso', 'Matrícula excluída com sucesso!');
+              setShowDetailModal(false);
+              onRefresh();
+            } else {
+              Alert.alert('Erro', result.error || 'Falha ao excluir matrícula');
             }
           },
         },
@@ -438,8 +558,8 @@ export default function MatriculasScreen({ navigation }) {
       >
         <View style={styles.cardHeader}>
           <View style={styles.cardHeaderLeft}>
-            {matricula.aluno_foto ? (
-              <Image source={{ uri: matricula.aluno_foto }} style={styles.avatar} />
+            {matricula.aluno_foto_url ? (
+              <Image source={{ uri: resolveFotoUrl(matricula.aluno_foto_url) }} style={styles.avatar} />
             ) : (
               <View style={[styles.avatarPlaceholder, { backgroundColor: theme.primary }]}>
                 <Text style={styles.avatarText}>
@@ -513,6 +633,38 @@ export default function MatriculasScreen({ navigation }) {
   };
 
   // Modal de detalhes
+  // GlassSection: wrapper com gradiente roxo translúcido (vidro fosco)
+  // + border hairline. Reaproveita o mesmo padrão visual das telas de
+  // atribuição / nova matrícula.
+  const GlassSection = ({ children, style }) => (
+    <View style={[styles.glassSection, style]}>
+      <LinearGradient
+        colors={[
+          isDarkMode ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.7)',
+          isDarkMode ? 'rgba(139,61,255,0.08)' : 'rgba(168,85,247,0.04)',
+        ]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: isDarkMode
+              ? 'rgba(168,85,247,0.30)'
+              : 'rgba(0,0,0,0.08)',
+          },
+        ]}
+        pointerEvents="none"
+      />
+      {children}
+    </View>
+  );
+
   const renderDetailModal = () => {
     if (!selectedMatricula) return null;
 
@@ -540,7 +692,7 @@ export default function MatriculasScreen({ navigation }) {
         onRequestClose={() => setShowDetailModal(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+          <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: theme.text }]}>
                 Detalhes da Matrícula
@@ -570,13 +722,13 @@ export default function MatriculasScreen({ navigation }) {
               )}
 
               {/* Info do Aluno */}
-              <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+              <GlassSection>
                 <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                   Aluno
                 </Text>
                 <View style={styles.detailRow}>
-                  {selectedMatricula.aluno_foto ? (
-                    <Image source={{ uri: selectedMatricula.aluno_foto }} style={styles.detailAvatar} />
+                  {selectedMatricula.aluno_foto_url ? (
+                    <Image source={{ uri: resolveFotoUrl(selectedMatricula.aluno_foto_url) }} style={styles.detailAvatar} />
                   ) : (
                     <View style={[styles.detailAvatarPlaceholder, { backgroundColor: theme.primary }]}>
                       <Text style={styles.detailAvatarText}>
@@ -593,10 +745,10 @@ export default function MatriculasScreen({ navigation }) {
                     </Text>
                   </View>
                 </View>
-              </View>
+              </GlassSection>
 
               {/* Horários/Instrutoras */}
-              <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+              <GlassSection>
                 <View style={styles.sectionHeaderRow}>
                   <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                     Horários & Instrutoras
@@ -631,10 +783,98 @@ export default function MatriculasScreen({ navigation }) {
                     Nenhum horário vinculado
                   </Text>
                 )}
-              </View>
+              </GlassSection>
+
+              {/* Cobrança via Asaas: só é oferecida no fluxo de Renovar. */}
+              {!asaasAtivo && (
+              <GlassSection>
+                <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
+                  {asaasAtivo ? 'Cobrança (Asaas)' : 'Pagamento'}
+                </Text>
+                {asaasAtivo ? (
+                  <Text style={{ color: theme.textSecondary, fontSize: 12, marginBottom: 10 }}>
+                    Escolha como cobrar (cartão, PIX ou boleto).
+                  </Text>
+                ) : (
+                  <Text style={{ color: theme.textSecondary, fontSize: 12, marginBottom: 10 }}>
+                    O Asaas não está ativado. Use o registro de pagamento manual abaixo.
+                  </Text>
+                )}
+                {asaasAtivo && (<>
+                  {[
+                    { k: 'rapida', t: '⚡ Cobrança rápida', d: 'Link — o aluno preenche os dados. Ótimo p/ anual/à vista.' },
+                    { k: 'avulsa', t: '🧾 Cobrança manual', d: 'Cobrança única com os dados do aluno (precisa CPF/CNPJ).' },
+                    { k: 'recorrente', t: '🔁 Assinatura mensal', d: 'Recorrente todo mês (só plano mensal; precisa CPF/CNPJ).' },
+                  ].map((opt) => {
+                  const sel = cobrancaModo === opt.k;
+                  return (
+                    <TouchableOpacity
+                      key={opt.k}
+                      onPress={() => setCobrancaModo(opt.k)}
+                      style={{
+                        borderWidth: 1.5,
+                        borderColor: sel ? theme.primary : theme.border,
+                        backgroundColor: sel ? theme.primary + '18' : 'transparent',
+                        borderRadius: 12,
+                        padding: 12,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <Text style={{ color: theme.text, fontWeight: '700', fontSize: 14 }}>{opt.t}</Text>
+                      <Text style={{ color: theme.textSecondary, fontSize: 12, marginTop: 2 }}>{opt.d}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                ])}
+                <TouchableOpacity
+                  style={[styles.editButton, { backgroundColor: theme.primary, alignSelf: 'stretch', alignItems: 'center', paddingVertical: 12, marginTop: 4 }]}
+                  disabled={cobrancaLoading}
+                  onPress={() => gerarCobranca(selectedMatricula)}
+                >
+                  {cobrancaLoading ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={{ color: '#fff', fontWeight: '700' }}>
+                      {cobrancaModo === 'recorrente' ? 'Criar assinatura' : 'Gerar cobrança e compartilhar'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{ alignSelf: 'stretch', alignItems: 'center', paddingVertical: 10, marginTop: 8, borderRadius: 12, borderWidth: 1.5, borderColor: theme.primary }}
+                  disabled={statusLoading}
+                  onPress={() => consultarStatusCobranca(selectedMatricula)}
+                >
+                  {statusLoading ? (
+                    <ActivityIndicator color={theme.primary} />
+                  ) : (
+                    <Text style={{ color: theme.primary, fontWeight: '700' }}>Consultar pagamento</Text>
+                  )}
+                </TouchableOpacity>
+                {cobrancaStatus?.tem_cobranca && (
+                  <View style={{ marginTop: 10, alignItems: 'center' }}>
+                    <Text style={{ color: cobrancaStatus.pago ? theme.success : theme.warning || '#ff9f0a', fontWeight: '800', fontSize: 15 }}>
+                      {cobrancaStatus.pago ? '✅ Pago' : '⏳ Aguardando pagamento'}
+                    </Text>
+                    <Text style={{ color: theme.textSecondary, fontSize: 11, marginTop: 2 }}>
+                      Status Asaas: {cobrancaStatus.status}
+                    </Text>
+                  </View>
+                )}
+
+                </>)}
+
+                <TouchableOpacity
+                  style={{ alignSelf: 'stretch', alignItems: 'center', paddingVertical: 11, marginTop: 10, borderRadius: 12, borderWidth: 1.5, borderColor: theme.success }}
+                  onPress={() => registrarPagamentoManual(selectedMatricula)}
+                >
+                  <Text style={{ color: theme.success, fontWeight: '700' }}>Registrar pagamento manual</Text>
+                </TouchableOpacity>
+              </GlassSection>
+              )}
 
               {/* Info do Plano */}
-              <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+              <GlassSection>
                 <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                   Plano
                 </Text>
@@ -652,10 +892,10 @@ export default function MatriculasScreen({ navigation }) {
                     </Text>
                   </View>
                 </View>
-              </View>
+              </GlassSection>
 
               {/* Vigência */}
-              <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+              <GlassSection>
                 <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                   Vigência
                 </Text>
@@ -700,10 +940,10 @@ export default function MatriculasScreen({ navigation }) {
                     </Text>
                   </View>
                 )}
-              </View>
+              </GlassSection>
 
               {/* Financeiro */}
-              <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+              <GlassSection>
                 <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                   Financeiro
                 </Text>
@@ -721,11 +961,11 @@ export default function MatriculasScreen({ navigation }) {
                     </Text>
                   </View>
                 </View>
-              </View>
+              </GlassSection>
 
               {/* Aulas (se rotativo) */}
               {selectedMatricula.plano_tipo === 'rotativo' && (
-                <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+                <GlassSection>
                   <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                     Aulas
                   </Text>
@@ -743,11 +983,11 @@ export default function MatriculasScreen({ navigation }) {
                       </Text>
                     </View>
                   </View>
-                </View>
+                </GlassSection>
               )}
 
               {/* Status atual */}
-              <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+              <GlassSection>
                 <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                   Status Atual
                 </Text>
@@ -762,18 +1002,18 @@ export default function MatriculasScreen({ navigation }) {
                     {getStatusLabel(selectedMatricula.status)}
                   </Text>
                 </View>
-              </View>
+              </GlassSection>
 
               {/* Observações */}
               {selectedMatricula.observacoes && (
-                <View style={[styles.detailSection, { backgroundColor: theme.background }]}>
+                <GlassSection>
                   <Text style={[styles.detailSectionTitle, { color: theme.primary }]}>
                     Observações
                   </Text>
                   <Text style={[styles.observacoesText, { color: theme.text }]}>
                     {selectedMatricula.observacoes}
                   </Text>
-                </View>
+                </GlassSection>
               )}
             </ScrollView>
 
@@ -883,10 +1123,10 @@ export default function MatriculasScreen({ navigation }) {
         onRequestClose={() => setShowEditModal(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+          <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: theme.text }]}>
-                Editar Horários
+                Editar Horários e Instrutoras
               </Text>
               <TouchableOpacity
                 onPress={() => setShowEditModal(false)}
@@ -897,13 +1137,14 @@ export default function MatriculasScreen({ navigation }) {
             </View>
 
             <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
-              Selecione os horários para {selectedMatricula.aluno_nome}
+              Selecione os horários e instrutoras para {selectedMatricula.aluno_nome}.
+              Cada horário está sob uma instrutora — trocar o horário troca a instrutora.
             </Text>
 
             <ScrollView style={styles.modalScroll}>
               {instrutoras.map((instrutora) => {
                 const nome = `${instrutora.first_name || ''} ${instrutora.last_name || ''}`.trim() || instrutora.email;
-                const atribuicoesInstrutora = atribuicoes.filter(a => a.instrutora === instrutora.id);
+                const atribuicoesInstrutora = atribuicoes.filter(a => a.instrutora_id === instrutora.id);
 
                 if (atribuicoesInstrutora.length === 0) return null;
 
@@ -911,7 +1152,7 @@ export default function MatriculasScreen({ navigation }) {
                   <View key={instrutora.id} style={styles.instrutoraSection}>
                     <View style={[styles.instrutoraHeader, { backgroundColor: theme.primary + '10' }]}>
                       {instrutora.foto_perfil_url ? (
-                        <Image source={{ uri: instrutora.foto_perfil_url }} style={styles.instrutoraAvatar} />
+                        <Image source={{ uri: resolveFotoUrl(instrutora.foto_perfil_url) }} style={styles.instrutoraAvatar} />
                       ) : (
                         <View style={[styles.instrutoraAvatarPlaceholder, { backgroundColor: theme.primary }]}>
                           <Text style={styles.instrutoraIniciais}>{nome[0]?.toUpperCase()}</Text>
@@ -1081,6 +1322,7 @@ export default function MatriculasScreen({ navigation }) {
   if (loading) {
     return (
       <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
@@ -1094,6 +1336,7 @@ export default function MatriculasScreen({ navigation }) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}
@@ -1240,7 +1483,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -1364,7 +1607,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   cardHeader: {
@@ -1574,6 +1817,14 @@ const styles = StyleSheet.create({
 
   modalScroll: {
     maxHeight: 400,
+  },
+
+  // Detail section (wrapper — fundo é aplicado via <GlassSection>).
+  glassSection: {
+    padding: 16,
+    borderRadius: 14,
+    marginBottom: 12,
+    overflow: 'hidden',
   },
 
   // Detail section
@@ -1915,7 +2166,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
     shadowRadius: 8,
-    elevation: 5,
+    elevation: 0,
   },
 
   newButtonText: {

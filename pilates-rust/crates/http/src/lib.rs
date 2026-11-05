@@ -8,5 +8,6 @@ pub mod response;
 pub mod extractors;
 pub mod middleware;
 pub mod handlers;
+pub mod dto;
 
 pub use state::AppState;

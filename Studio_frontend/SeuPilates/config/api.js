@@ -20,7 +20,7 @@ const ENVIRONMENTS = {
 
   production: {
     // URL do servidor de produção
-    baseURL: 'https://api.seupilates.com.br/api',
+    baseURL: 'https://mova.yoursystem.dev.br/api',
     timeout: 30000,
   },
 
@@ -41,7 +41,7 @@ const ENVIRONMENTS = {
 // AMBIENTE ATIVO (MUDE AQUI!)
 // ==========================================
 
-const CURRENT_ENVIRONMENT = 'development'; // Opções: 'development', 'production', 'docker', 'emulator'
+const CURRENT_ENVIRONMENT = 'production'; // Opções: 'development', 'production', 'docker', 'emulator'
 
 // Configuração ativa
 const config = ENVIRONMENTS[CURRENT_ENVIRONMENT];
@@ -88,6 +88,9 @@ export const API_ENDPOINTS = {
     LOGOUT: '/logout/',
     REFRESH: '/refresh/',
     CONFIRM_EMAIL: (uid, token) => `/confirm-email/${uid}/${token}/`,
+    CHANGE_PASSWORD: '/auth/change-password',
+    FORGOT_PASSWORD: '/auth/forgot-password',
+    RESET_PASSWORD: '/auth/reset-password',
   },
 
   // Usuários
@@ -129,6 +132,7 @@ export const API_ENDPOINTS = {
   // Atribuições de Instrutoras
   ATRIBUICOES: {
     BASE: '/atribuicoes_instrutoras/',
+    BATCH: '/atribuicoes_instrutoras/lote/',
     DETAIL: (id) => `/atribuicoes_instrutoras/${id}/`,
   },
 

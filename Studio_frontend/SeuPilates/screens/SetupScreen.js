@@ -31,6 +31,21 @@ export default function StudioSetupScreen({ navigation }) {
   const [logoScale, setLogoScale] = useState(1);
   const [loading, setLoading] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
+  // Identidade visual (white-label)
+  const [corPrimaria, setCorPrimaria] = useState('#8b3dff');
+  const [savingCor, setSavingCor] = useState(false);
+
+  // Paleta pré-definida + seletor custom (texto livre)
+  const PALETA = [
+    { nome: 'Roxo mova',  cor: '#8b3dff' },
+    { nome: 'Azul',       cor: '#2563eb' },
+    { nome: 'Verde',      cor: '#16a34a' },
+    { nome: 'Laranja',    cor: '#f97316' },
+    { nome: 'Rosa',       cor: '#ec4899' },
+    { nome: 'Vermelho',   cor: '#dc2626' },
+    { nome: 'Ciano',      cor: '#06b6d4' },
+    { nome: 'Âmbar',      cor: '#f59e0b' },
+  ];
   const [focusedInput, setFocusedInput] = useState(null);
   const [userId, setUserId] = useState(null);
   const [estudioId, setEstudioId] = useState(null);
@@ -69,6 +84,7 @@ export default function StudioSetupScreen({ navigation }) {
       const storedCnpj = get('@estudioCnpj');
       const storedEndereco = get('@estudioEndereco');
       const storedLogo = get('@estudioLogo');
+      const storedCor = get('@estudioCor');
 
       if (storedEstudioId) {
         setEstudioId(storedEstudioId);
@@ -89,6 +105,9 @@ export default function StudioSetupScreen({ navigation }) {
 
       if (storedLogo) {
         setLogoUrl(storedLogo);
+      }
+      if (storedCor && /^#[0-9A-Fa-f]{6}$/.test(storedCor)) {
+        setCorPrimaria(storedCor);
       }
 
       setLoadingData(false);
@@ -149,13 +168,20 @@ export default function StudioSetupScreen({ navigation }) {
       return;
     }
 
-    // Se não tem logo nova E não tem logo existente
-    if (!logo && !logoUrl) {
-      Alert.alert('Erro', 'Adicione um logo para o estúdio');
-      return;
-    }
+    // (Logo desativado temporariamente — não é mais obrigatório)
 
-    if (!userId) {
+    // Decodifica o token JWT AQUI MESMO (não confiar no state `userId`, que
+    // pode estar null se o usuário salvar antes do `loadEstudioData` terminar
+    // de rodar). Fonte da verdade: o token do AsyncStorage.
+    const tokenNow = await AsyncStorage.getItem('@accessToken');
+    let idFromToken = null;
+    if (tokenNow) {
+      try {
+        idFromToken = jwtDecode(tokenNow).user_id;
+      } catch (_) {}
+    }
+    const idToUse = estudioId || idFromToken || userId;
+    if (!idToUse) {
       Alert.alert('Erro', 'Usuário não identificado. Faça login novamente.');
       return;
     }
@@ -163,27 +189,18 @@ export default function StudioSetupScreen({ navigation }) {
     setLoading(true);
 
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-
       const formData = new FormData();
       formData.append('nome', nome);
       formData.append('cnpj', cnpj.replace(/\D/g, '')); // Corrigido: era cpf_cnpj
       formData.append('endereco', endereco);
-
-      // Adicionar imagem apenas se uma nova foi selecionada
-      if (logo) {
-        const uriParts = logo.uri.split('.');
-        const fileType = uriParts[uriParts.length - 1];
-
+      if (logo?.uri) {
+        const nomeArquivo = logo.fileName || `logo-estudio.${(logo.uri.split('.').pop() || 'jpg').split('?')[0]}`;
         formData.append('logo', {
-          uri: Platform.OS === 'ios' ? logo.uri.replace('file://', '') : logo.uri,
-          name: `logo.${fileType}`,
-          type: `image/${fileType}`,
+          uri: logo.uri,
+          name: nomeArquivo,
+          type: logo.mimeType || 'image/jpeg',
         });
       }
-
-      // Usar estudioId se disponível, senão usar userId
-      const idToUse = estudioId || userId;
 
       const endpoint = API_ENDPOINTS.ESTUDIOS.DETAIL(idToUse);
       const result = await patchResource(endpoint, formData, true); // true = isFormData
@@ -233,6 +250,17 @@ export default function StudioSetupScreen({ navigation }) {
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+
+      {/* Botão voltar (só quando dá pra voltar — ex.: aberto pelo menu) */}
+      {navigation.canGoBack() && (
+        <TouchableOpacity
+          style={styles.backBtn}
+          onPress={() => navigation.goBack()}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+        >
+          <Text style={[styles.backBtnText, { color: theme.primary }]}>‹ Voltar</Text>
+        </TouchableOpacity>
+      )}
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* Header */}
@@ -408,6 +436,99 @@ export default function StudioSetupScreen({ navigation }) {
             />
           </View>
 
+          {/* ───── Identidade visual (white-label) ───── */}
+          <View style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>
+              🎨 Identidade visual
+            </Text>
+            <Text style={[styles.sectionHint, { color: theme.textSecondary }]}>
+              A cor primária pinta o logo na splash e botões do seu estudio.
+            </Text>
+            <View style={styles.paletteRow}>
+              {PALETA.map((p) => (
+                <TouchableOpacity
+                  key={p.cor}
+                  onPress={() => setCorPrimaria(p.cor)}
+                  style={[
+                    styles.colorChip,
+                    {
+                      backgroundColor: p.cor,
+                      borderColor:
+                        corPrimaria.toLowerCase() === p.cor.toLowerCase()
+                          ? '#fff'
+                          : 'rgba(255,255,255,0.15)',
+                      borderWidth: corPrimaria.toLowerCase() === p.cor.toLowerCase() ? 3 : 1,
+                    },
+                  ]}
+                />
+              ))}
+            </View>
+            <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>
+              Cor personalizada (hex #RRGGBB)
+            </Text>
+            <View style={styles.colorInputRow}>
+              <View
+                style={[
+                  styles.colorPreview,
+                  { backgroundColor: corPrimaria, borderColor: corPrimaria },
+                ]}
+              />
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.background,
+                    color: theme.text,
+                    borderColor: theme.border,
+                    flex: 1,
+                    marginLeft: 8,
+                  },
+                ]}
+                value={corPrimaria}
+                onChangeText={(v) => setCorPrimaria(v)}
+                placeholder="#8b3dff"
+                placeholderTextColor={theme.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+            <TouchableOpacity
+              style={[
+                styles.button,
+                {
+                  backgroundColor: corPrimaria,
+                  marginTop: 14,
+                  opacity: savingCor ? 0.6 : 1,
+                },
+              ]}
+              onPress={async () => {
+                if (!/^#[0-9A-Fa-f]{6}$/.test(corPrimaria)) {
+                  Alert.alert('Erro', 'Cor inválida. Use #RRGGBB (ex: #8b3dff).');
+                  return;
+                }
+                setSavingCor(true);
+                const res = await patchResource(
+                  `/estudios/${estudioId}/identidade/`,
+                  { cor_primaria: corPrimaria }
+                );
+                setSavingCor(false);
+                if (res.success) {
+                  await AsyncStorage.setItem('@estudioCor', corPrimaria);
+                  Alert.alert('Cor salva ✅', 'A cor do seu estudio foi atualizada.');
+                } else {
+                  Alert.alert('Erro', res.error || 'Falha ao salvar.');
+                }
+              }}
+              disabled={savingCor}
+            >
+              {savingCor ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.buttonText}>Salvar cor</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+
           {/* Botão Salvar */}
           <TouchableOpacity
             style={[styles.button, { backgroundColor: theme.primary }]}
@@ -444,6 +565,15 @@ const styles = StyleSheet.create({
     paddingTop: 60,
   },
 
+  backBtn: {
+    position: 'absolute',
+    top: 52,
+    left: 16,
+    zIndex: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  backBtnText: { fontSize: 16, fontWeight: '600' },
   header: {
     alignItems: 'center',
     marginBottom: 32,
@@ -549,6 +679,25 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 16,
     fontWeight: '700',
+  },
+
+  // Identidade visual (color picker)
+  section: { marginTop: 24 },
+  sectionTitle: { fontSize: 17, fontWeight: '700', marginBottom: 4 },
+  sectionHint: { fontSize: 12, marginBottom: 14 },
+  paletteRow: { flexDirection: 'row', flexWrap: 'wrap' },
+  colorChip: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    margin: 4,
+  },
+  colorInputRow: { flexDirection: 'row', alignItems: 'center' },
+  colorPreview: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 2,
   },
 
   themeToggle: {

@@ -1,9 +1,10 @@
 import React, { memo } from 'react';
+import { resolveFotoUrl } from '../../services/apiService';
+import { Image } from 'expo-image';
 import {
   View,
   Text,
   TouchableOpacity,
-  Image,
   StyleSheet,
 } from 'react-native';
 
@@ -25,7 +26,7 @@ const AlunoCard = memo(({
     return (
       <TouchableOpacity style={styles.compactContainer} onPress={onPress}>
         {aluno.foto_perfil_url ? (
-          <Image source={{ uri: aluno.foto_perfil_url }} style={styles.compactFoto} />
+          <Image source={{ uri: resolveFotoUrl(aluno.foto_perfil_url) }} style={styles.compactFoto} />
         ) : (
           <View style={[styles.compactFotoPlaceholder, { backgroundColor: theme.purple }]}>
             <Text style={styles.compactIniciais}>{inicial}</Text>
@@ -51,7 +52,7 @@ const AlunoCard = memo(({
     >
       <View style={styles.alunoRow}>
         {aluno.foto_perfil_url ? (
-          <Image source={{ uri: aluno.foto_perfil_url }} style={styles.foto} />
+          <Image source={{ uri: resolveFotoUrl(aluno.foto_perfil_url) }} style={styles.foto} />
         ) : (
           <View style={[styles.fotoPlaceholder, { backgroundColor: theme.purple }]}>
             <Text style={styles.iniciais}>{inicial}</Text>

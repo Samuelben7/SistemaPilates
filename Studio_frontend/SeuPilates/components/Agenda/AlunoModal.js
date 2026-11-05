@@ -4,11 +4,12 @@ import {
   Text,
   Modal,
   TouchableOpacity,
-  Image,
   ActivityIndicator,
   StyleSheet,
   Dimensions,
 } from 'react-native';
+import { Image } from 'expo-image';
+import { resolveFotoUrl } from '../../services/apiService';
 import { STATUS_CONFIG } from './constants';
 import { formatTime, getStatusColor, getSiglaStatus } from './utils';
 
@@ -67,7 +68,7 @@ const AlunoModal = memo(({
           {/* Info do Aluno */}
           <View style={styles.alunoInfo}>
             {aluno.foto_perfil_url ? (
-              <Image source={{ uri: aluno.foto_perfil_url }} style={styles.alunoFoto} />
+              <Image source={{ uri: resolveFotoUrl(aluno.foto_perfil_url) }} style={styles.alunoFoto} />
             ) : (
               <View style={[styles.alunoFotoPlaceholder, { backgroundColor: theme.purple }]}>
                 <Text style={styles.alunoIniciais}>

@@ -12,6 +12,8 @@ pub enum TipoUsuario {
     Estudio,
     Instrutora,
     Aluno,
+    /// Admin da plataforma mova (só o `contato@yoursystem.dev.br`).
+    Admin,
 }
 
 impl TipoUsuario {
@@ -20,6 +22,7 @@ impl TipoUsuario {
             Self::Estudio => "estudio",
             Self::Instrutora => "instrutora",
             Self::Aluno => "aluno",
+            Self::Admin => "admin",
         }
     }
 
@@ -28,6 +31,7 @@ impl TipoUsuario {
             "estudio" => Some(Self::Estudio),
             "instrutora" => Some(Self::Instrutora),
             "aluno" => Some(Self::Aluno),
+            "admin" => Some(Self::Admin),
             _ => None,
         }
     }
@@ -75,6 +79,7 @@ impl StatusMatricula {
 #[serde(rename_all = "snake_case")]
 pub enum StatusAula {
     Aguardando,
+    Confirmado,
     Finalizada,
     NaoCompareceu,
     AusenciaJustificada,
@@ -85,6 +90,7 @@ impl StatusAula {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Aguardando => "aguardando",
+            Self::Confirmado => "confirmado",
             Self::Finalizada => "finalizada",
             Self::NaoCompareceu => "nao_compareceu",
             Self::AusenciaJustificada => "ausencia_justificada",
@@ -96,6 +102,7 @@ impl StatusAula {
     pub fn sigla(self) -> &'static str {
         match self {
             Self::Aguardando => "A",
+            Self::Confirmado => "C",
             Self::Finalizada => "F",
             Self::NaoCompareceu => "N",
             Self::AusenciaJustificada => "AJ",
@@ -106,6 +113,7 @@ impl StatusAula {
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "aguardando" => Some(Self::Aguardando),
+            "confirmado" => Some(Self::Confirmado),
             "finalizada" => Some(Self::Finalizada),
             "nao_compareceu" => Some(Self::NaoCompareceu),
             "ausencia_justificada" => Some(Self::AusenciaJustificada),
@@ -119,6 +127,7 @@ impl StatusAula {
     pub fn flags_por_status(self) -> (bool, bool, bool) {
         match self {
             Self::Aguardando => (false, false, false),
+            Self::Confirmado => (true, false, false),
             Self::Finalizada => (true, true, false),
             Self::NaoCompareceu => (false, true, false), // BUG CORRIGIDO: aula_dada=true
             Self::AusenciaJustificada => (false, false, true),

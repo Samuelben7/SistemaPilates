@@ -44,21 +44,39 @@ impl PagamentoRepo {
         .await
     }
 
-    /// **CORREÇÃO 1:1**: filtra `aula_dada=true` (não `presente=true` como no Django).
+    /// Calcula a folha da instrutora somando:
+    /// - aulas regulares (`aula_dada=true`);
+    /// - check-ins TotalPass confirmados e vinculados à instrutora.
+    ///
+    /// O filtro é por `aula_ministrada.instrutora_id` (não pelo aluno!), que
+    /// era o erro da versão anterior.
     pub async fn calcular_total(
         &self,
         pagamento_id: i64,
     ) -> Result<DbPagamentoInstrutora, sqlx::Error> {
-        let row: (i64, rust_decimal::Decimal) = sqlx::query_as(
-            r#"SELECT COUNT(*), COALESCE(SUM(valor_instrutora), 0)
-               FROM aula_ministrada
-               WHERE matricula_plano_id IN (
-                 SELECT id FROM matricula_plano
-                 WHERE aluno_id = (SELECT instrutora_id FROM pagamento_instrutora WHERE id = $1)
-               )
-                 AND EXTRACT(MONTH FROM data_aula) = (SELECT mes FROM pagamento_instrutora WHERE id = $1)
-                 AND EXTRACT(YEAR FROM data_aula) = (SELECT ano FROM pagamento_instrutora WHERE id = $1)
-                 AND aula_dada = TRUE"#,
+        let row: (i64, rust_decimal::Decimal, i64, rust_decimal::Decimal) = sqlx::query_as(
+            r#"SELECT
+                 (SELECT COUNT(*) FROM aula_ministrada a
+                    WHERE a.instrutora_id = p.instrutora_id
+                      AND a.aula_dada = TRUE
+                      AND a.data_aula >= make_date(p.ano, p.mes, 1)
+                      AND a.data_aula < (make_date(p.ano, p.mes, 1) + INTERVAL '1 month')::date),
+                 (SELECT COALESCE(SUM(a.valor_instrutora), 0) FROM aula_ministrada a
+                    WHERE a.instrutora_id = p.instrutora_id
+                      AND a.aula_dada = TRUE
+                      AND a.data_aula >= make_date(p.ano, p.mes, 1)
+                      AND a.data_aula < (make_date(p.ano, p.mes, 1) + INTERVAL '1 month')::date),
+                 (SELECT COUNT(*) FROM totalpass_checkin t
+                    WHERE t.instrutora_id = p.instrutora_id
+                      AND t.status = 'confirmado'
+                      AND (t.started_at AT TIME ZONE 'America/Sao_Paulo')::date >= make_date(p.ano, p.mes, 1)
+                      AND (t.started_at AT TIME ZONE 'America/Sao_Paulo')::date < (make_date(p.ano, p.mes, 1) + INTERVAL '1 month')::date),
+                 (SELECT COALESCE(SUM(t.valor_instrutora), 0) FROM totalpass_checkin t
+                    WHERE t.instrutora_id = p.instrutora_id
+                      AND t.status = 'confirmado'
+                      AND (t.started_at AT TIME ZONE 'America/Sao_Paulo')::date >= make_date(p.ano, p.mes, 1)
+                      AND (t.started_at AT TIME ZONE 'America/Sao_Paulo')::date < (make_date(p.ano, p.mes, 1) + INTERVAL '1 month')::date)
+               FROM pagamento_instrutora p WHERE p.id = $1"#,
         )
         .bind(pagamento_id)
         .fetch_one(&self.ctx.pool)
@@ -70,8 +88,8 @@ impl PagamentoRepo {
              WHERE id = $1 RETURNING *",
         )
         .bind(pagamento_id)
-        .bind(row.0 as i32)
-        .bind(row.1)
+        .bind((row.0 + row.2) as i32)
+        .bind(row.1 + row.3)
         .fetch_one(&self.ctx.pool)
         .await
     }

@@ -1,17 +1,21 @@
-//! Handlers de MatriculaPlano — CRUD + ativas + renovar.
+//! Handlers de MatriculaPlano — CRUD com DTOs denormalizados.
 
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
-use chrono::NaiveDate;
-use db::repos::{Repository, matricula_plano_repo::MatriculaPlanoRepo};
+use chrono::{Months, NaiveDate};
 use pilates_core::domain::status::StatusMatricula;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::{errors::ApiResult, state::AppState};
+use crate::{
+    dto::{dec_to_str, matricula_plano_to_dto},
+    errors::ApiResult,
+    state::AppState,
+};
+use db::repos::Repository as _;
 
 #[derive(Debug, Deserialize)]
 pub struct MatriculaListQuery {
@@ -21,29 +25,36 @@ pub struct MatriculaListQuery {
 
 pub async fn list(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Query(q): Query<MatriculaListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let repo = db::repos::matricula_plano_repo::MatriculaPlanoRepo::new(state.pool.inner.clone());
+    // Por aluno (painel) OU por estúdio (query/derivado). Nunca de todos.
     let mps = if let Some(aluno) = q.aluno {
         repo.list_by_aluno(aluno).await?
-    } else if let Some(est) = q.estudio {
-        repo.list_by_estudio(est).await?
     } else {
-        repo.list().await?
+        match q.estudio.or(user.estudio_atual(&state.pool.inner).await) {
+            Some(est) => repo.list_by_estudio(est).await?,
+            None => return Ok(Json(serde_json::json!([]))),
+        }
     };
-    Ok(Json(serde_json::json!(mps)))
+    let mut dtos = Vec::with_capacity(mps.len());
+    for mp in mps {
+        let dto = denormalize(&state, &mp).await;
+        dtos.push(dto);
+    }
+    Ok(Json(serde_json::json!(dtos)))
 }
 
 pub async fn retrieve(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = MatriculaPlanoRepo::new(state.pool.inner.clone());
-    let mp = repo
-        .find(id)
-        .await?
-        .ok_or(crate::errors::ApiError::NotFound(format!("MatrículaPlano {} não encontrada", id)))?;
-    Ok(Json(serde_json::json!(mp)))
+    let repo = db::repos::matricula_plano_repo::MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let mp = repo.find(id).await?.ok_or(crate::errors::ApiError::NotFound(
+        format!("MatrículaPlano {} não encontrada", id),
+    ))?;
+    Ok(Json(denormalize(&state, &mp).await))
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,15 +69,79 @@ pub struct MatriculaPlanoCreate {
 
 pub async fn create(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Json(body): Json<MatriculaPlanoCreate>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let plano_id = body.plano;
-    // Buscar plano para calcular data_fim e aulas_restantes
     let plano_repo = db::repos::plano_repo::PlanoRepo::new(state.pool.inner.clone());
-    let plano = plano_repo
-        .find(plano_id)
-        .await?
-        .ok_or(crate::errors::ApiError::NotFound(format!("Plano {} não encontrado", plano_id)))?;
+    let plano = plano_repo.find(body.plano).await?.ok_or(
+        crate::errors::ApiError::NotFound(format!("Plano {} não encontrado", body.plano)),
+    )?;
+
+    // RBAC: aluno nunca matricula; instrutora só se a dona liberou (pode_matricular).
+    if user.is_aluno() {
+        return Err(crate::errors::ApiError::Forbidden(
+            "Alunos não podem criar matrículas".into(),
+        ));
+    }
+    // TENANCY: o aluno tem que ser do MESMO estúdio do plano.
+    let est_aluno: Option<i64> =
+        sqlx::query_scalar::<_, Option<i64>>("SELECT estudio_id FROM usuario WHERE id = $1")
+            .bind(body.aluno)
+            .fetch_optional(&state.pool.inner)
+            .await?
+            .flatten();
+    if let Some(ea) = est_aluno {
+        if ea != plano.estudio_id {
+            return Err(crate::errors::ApiError::BadRequest(
+                "O aluno é de outro estúdio".into(),
+            ));
+        }
+    }
+    // Dona só matricula no PRÓPRIO estúdio.
+    if user.is_owner() {
+        user.require_owns_estudio(&state.pool.inner, plano.estudio_id).await?;
+    }
+    if user.is_instrutora() {
+        let pode: bool = sqlx::query_scalar(
+            "SELECT COALESCE(bool_or(pode_matricular), false) FROM estudio_instrutora \
+             WHERE instrutora_id = $1 AND estudio_id = $2",
+        )
+        .bind(user.user_id)
+        .bind(plano.estudio_id)
+        .fetch_one(&state.pool.inner)
+        .await
+        .unwrap_or(false);
+        if !pode {
+            return Err(crate::errors::ApiError::Forbidden(
+                "Você não tem permissão para realizar matrículas. Peça liberação à dona do estúdio."
+                    .into(),
+            ));
+        }
+    }
+
+    // Regra: um aluno não pode ter 2 matrículas ATIVAS ao mesmo tempo.
+    // Só bloqueia se a NOVA matrícula também for ativa (default = ativa).
+    let nova_ativa = body
+        .status
+        .as_deref()
+        .and_then(StatusMatricula::from_str)
+        .unwrap_or(StatusMatricula::Ativo)
+        == StatusMatricula::Ativo;
+    if nova_ativa {
+        let ja_ativa: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM matricula_plano WHERE aluno_id = $1 AND status = 'ativo')",
+        )
+        .bind(body.aluno)
+        .fetch_one(&state.pool.inner)
+        .await
+        .unwrap_or(false);
+        if ja_ativa {
+            return Err(crate::errors::ApiError::Conflict(
+                "Este aluno já possui uma matrícula ativa. Encerre a atual antes de criar outra."
+                    .into(),
+            ));
+        }
+    }
 
     let tipo = pilates_core::domain::status::TipoPlano::from_str(&plano.tipo)
         .ok_or_else(|| crate::errors::ApiError::Internal("tipo plano inválido".into()))?;
@@ -99,7 +174,7 @@ pub async fn create(
     let m = db::schema::DbMatriculaPlano {
         id: 0,
         aluno_id: body.aluno,
-        plano_id,
+        plano_id: body.plano,
         data_inicio: body.data_inicio,
         data_fim,
         valor_pago: body.valor_pago,
@@ -109,9 +184,9 @@ pub async fn create(
         criado_em: agora,
         atualizado_em: agora,
     };
-    let repo = MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let repo = db::repos::matricula_plano_repo::MatriculaPlanoRepo::new(state.pool.inner.clone());
     let created = repo.create(&m).await?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!(created))))
+    Ok((StatusCode::CREATED, Json(denormalize(&state, &created).await)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,13 +197,20 @@ pub struct MatriculaPlanoPatch {
 
 pub async fn patch(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Path(id): Path<i64>,
     Json(body): Json<MatriculaPlanoPatch>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let repo = db::repos::matricula_plano_repo::MatriculaPlanoRepo::new(state.pool.inner.clone());
     let atual = repo.find(id).await?.ok_or(crate::errors::ApiError::NotFound(
         format!("MatrículaPlano {} não encontrada", id),
     ))?;
+    // Tenancy: matrícula → plano → estúdio da dona.
+    let eid: i64 = sqlx::query_scalar("SELECT estudio_id FROM plano WHERE id = $1")
+        .bind(atual.plano_id)
+        .fetch_one(&state.pool.inner)
+        .await?;
+    user.require_owns_estudio(&state.pool.inner, eid).await?;
     let novo = db::schema::DbMatriculaPlano {
         id: atual.id,
         aluno_id: atual.aluno_id,
@@ -148,24 +230,32 @@ pub async fn patch(
         atualizado_em: chrono::Utc::now(),
     };
     let updated = repo.update(&novo).await?;
-    Ok(Json(serde_json::json!(updated)))
+    Ok(Json(denormalize(&state, &updated).await))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let repo = MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let repo = db::repos::matricula_plano_repo::MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let atual = repo.find(id).await?.ok_or(crate::errors::ApiError::NotFound(
+        format!("MatrículaPlano {} não encontrada", id),
+    ))?;
+    let eid: i64 = sqlx::query_scalar("SELECT estudio_id FROM plano WHERE id = $1")
+        .bind(atual.plano_id)
+        .fetch_one(&state.pool.inner)
+        .await?;
+    user.require_owns_estudio(&state.pool.inner, eid).await?;
     repo.delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// GET /api/matriculas_plano/ativas/ — apenas matrículas ativas vigentes
 pub async fn ativas(
     State(state): State<AppState>,
     Query(q): Query<MatriculaListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = MatriculaPlanoRepo::new(state.pool.inner.clone());
+    let repo = db::repos::matricula_plano_repo::MatriculaPlanoRepo::new(state.pool.inner.clone());
     let mps = if let Some(aluno) = q.aluno {
         repo.list_ativas_by_aluno(aluno).await?
     } else {
@@ -173,7 +263,11 @@ pub async fn ativas(
             "aluno query param obrigatório".into(),
         ));
     };
-    Ok(Json(serde_json::json!(mps)))
+    let mut dtos = Vec::with_capacity(mps.len());
+    for mp in mps {
+        dtos.push(denormalize(&state, &mp).await);
+    }
+    Ok(Json(serde_json::json!(dtos)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,7 +276,6 @@ pub struct RenovarBody {
     pub data_inicio: Option<NaiveDate>,
 }
 
-/// POST /api/matriculas_plano/{id}/renovar/ — cria nova matrícula, finaliza antiga
 pub async fn renovar(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -200,7 +293,6 @@ pub async fn renovar(
         id
     )))?;
 
-    // Finaliza antiga
     sqlx::query(
         "UPDATE matricula_plano SET status='finalizado', atualizado_em=NOW() WHERE id = $1",
     )
@@ -208,14 +300,33 @@ pub async fn renovar(
     .execute(&mut *tx)
     .await?;
 
-    let data_inicio = body.data_inicio.unwrap_or(antiga.data_inicio);
+    let hoje = (chrono::Utc::now() - chrono::Duration::hours(3)).date_naive();
+    let data_inicio = body.data_inicio.unwrap_or_else(|| {
+        if antiga.data_fim >= hoje {
+            antiga.data_fim + chrono::Duration::days(1)
+        } else {
+            hoje
+        }
+    });
+    let periodicidade: String = sqlx::query_scalar("SELECT periodicidade FROM plano WHERE id=$1")
+        .bind(antiga.plano_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let data_fim = match periodicidade.as_str() {
+        "diario" => data_inicio + chrono::Duration::days(1),
+        "semanal" => data_inicio + chrono::Duration::days(7),
+        "trimestral" => data_inicio + Months::new(3),
+        "semestral" => data_inicio + Months::new(6),
+        "anual" => data_inicio + Months::new(12),
+        _ => data_inicio + Months::new(1),
+    };
     let agora = chrono::Utc::now();
     let nova = db::schema::DbMatriculaPlano {
         id: 0,
         aluno_id: antiga.aluno_id,
         plano_id: antiga.plano_id,
         data_inicio,
-        data_fim: antiga.data_fim,
+        data_fim,
         valor_pago: body.valor_pago,
         status: StatusMatricula::Ativo.as_str().to_string(),
         aulas_restantes: antiga.aulas_restantes,
@@ -242,7 +353,6 @@ pub async fn renovar(
     .fetch_one(&mut *tx)
     .await?;
 
-    // Copiar matriculas de horário vinculadas (mesmo plano)
     sqlx::query(
         r#"INSERT INTO matricula (aluno_id, atribuicao_id, matricula_plano_id, criada_em)
            SELECT aluno_id, atribuicao_id, $1, NOW()
@@ -254,5 +364,96 @@ pub async fn renovar(
     .await?;
 
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!(created))))
+    Ok((StatusCode::CREATED, Json(denormalize(&state, &created).await)))
+}
+
+/// Denormaliza uma matrícula_plano: nome do aluno, do plano, aulas vinculadas, vigente.
+async fn denormalize(state: &AppState, mp: &db::schema::DbMatriculaPlano) -> serde_json::Value {
+    // Aluno (first, last, email, foto)
+    let aluno: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT first_name, last_name, email, foto_perfil FROM usuario WHERE id = $1",
+    )
+    .bind(mp.aluno_id)
+    .fetch_optional(&state.pool.inner)
+    .await
+    .ok()
+    .flatten();
+    let aluno_nome = aluno
+        .as_ref()
+        .map(|(f, l, _, _)| format!("{} {}", f, l).trim().to_string())
+        .unwrap_or_default();
+    let aluno_email = aluno.as_ref().map(|(_, _, e, _)| e.clone()).unwrap_or_default();
+    let aluno_foto: Option<String> = aluno.as_ref().and_then(|(_, _, _, p)| p.clone());
+    let aluno_foto_ref = aluno_foto.as_deref();
+
+    // Plano (nome, tipo, valor)
+    let plano: Option<(String, String, Decimal)> = sqlx::query_as(
+        "SELECT nome, tipo, valor_total FROM plano WHERE id = $1",
+    )
+    .bind(mp.plano_id)
+    .fetch_optional(&state.pool.inner)
+    .await
+    .ok()
+    .flatten();
+    let (plano_nome, plano_tipo, plano_valor) =
+        plano.unwrap_or((String::new(), String::new(), Decimal::ZERO));
+
+    // horarios_vinculados[]
+    let horarios: Vec<(i64, i64, i64, i64, String, String)> = sqlx::query_as(
+        r#"SELECT m.id, m.atribuicao_id, ai.horario_id, ai.instrutora_id,
+                  u.first_name, h.inicio::text || ' - ' || h.fim::text
+           FROM matricula m
+           JOIN atribuicao_instrutora ai ON ai.id = m.atribuicao_id
+           JOIN usuario u ON u.id = ai.instrutora_id
+           JOIN horario_disponivel h ON h.id = ai.horario_id
+           WHERE m.matricula_plano_id = $1"#,
+    )
+    .bind(mp.id)
+    .fetch_all(&state.pool.inner)
+    .await
+    .unwrap_or_default();
+    let horarios_v: Vec<serde_json::Value> = horarios
+        .into_iter()
+        .map(|(mid, aid, hid, iid, inome, hstr)| {
+            serde_json::json!({
+                "id": mid,
+                "atribuicao_id": aid,
+                "horario_id": hid,
+                "instrutora_id": iid,
+                "instrutora_nome": inome,
+                "horario_str": hstr,
+            })
+        })
+        .collect();
+
+    let hoje = chrono::Utc::now().date_naive();
+    let vigente = mp.status == "ativo" && mp.data_inicio <= hoje && mp.data_fim >= hoje;
+
+    // total_aulas_realizadas (count de AulaMinistrada com status=finalizada)
+    let total_aulas: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM aula_ministrada WHERE matricula_plano_id = $1 AND status IN ('finalizada', 'nao_compareceu')",
+    )
+    .bind(mp.id)
+    .fetch_one(&state.pool.inner)
+    .await
+    .unwrap_or((0,));
+
+    matricula_plano_to_dto(
+        mp,
+        &aluno_nome,
+        &aluno_email,
+        aluno_foto_ref,
+        &plano_nome,
+        &plano_tipo,
+        plano_valor,
+        horarios_v,
+        vigente,
+        total_aulas.0,
+    )
+}
+
+// satisfazer compilador (import não usado após refactor)
+#[allow(dead_code)]
+fn _force_dec_to_str() {
+    let _ = dec_to_str;
 }

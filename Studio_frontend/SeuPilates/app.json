@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "SeuPilates",
+    "name": "Mova",
     "slug": "SeuPilates",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -13,17 +13,43 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.benjamim.seupilates",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
+      "package": "com.benjamim.seupilates",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "usesCleartextTraffic": true
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/adaptive-icon.png",
+          "color": "#8b3dff"
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "2b49e36c-517e-4650-8744-819caa6df8bc"
+      }
+    },
+    "owner": "ben712"
   }
 }

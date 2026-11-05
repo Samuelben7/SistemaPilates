@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -11,128 +11,166 @@ import {
   RefreshControl,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { useFocusEffect } from '@react-navigation/native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
+import Avatar from '../components/Avatar';
 import { fetchList, deleteResource } from '../services/apiService';
 import { API_ENDPOINTS } from '../config/api';
-
-// Chaves do AsyncStorage
-const CACHE_KEYS = {
-  INSTRUTORAS: '@cache_instrutoras',
-  ATRIBUICOES: '@cache_atribuicoes',
-  LAST_UPDATE: '@cache_instrutoras_lastUpdate',
-};
+import { databaseService, syncService } from '../services/database';
 
 export default function ListarInstrutorasScreen({ navigation }) {
   const { isDarkMode, toggleTheme, theme: baseTheme } = useTheme();
   const [instrutoras, setInstrutoras] = useState([]);
   const [atribuicoes, setAtribuicoes] = useState([]);
+  const [alunosPorInstrutora, setAlunosPorInstrutora] = useState({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [isOwner, setIsOwner] = useState(false); // RBAC: só a dona adiciona/remove instrutoras
+  const [isInstrutora, setIsInstrutora] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState(null);
 
-  // Extender cores para incluir danger e info
+  const CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 horas (1x por dia)
+  const CACHE_KEY = '@instrutoras_last_fetch';
+  const SYNC_FLAG_KEY = '@instrutoras_needs_sync'; // Flag para eventos
+
+  // Extender cores para incluir danger, info, success e purple
   const theme = {
     ...baseTheme,
     danger: isDarkMode ? '#ff453a' : '#ff3b30',
-    info: isDarkMode ? '#0a84ff' : '#007aff',
+    info: isDarkMode ? '#0a84ff' : '#007aff', // Azul para botões
+    purple: isDarkMode ? '#bf5af2' : '#af52de', // Roxo para horários
+    success: isDarkMode ? '#32d74b' : '#34c759', // Verde para alunos
   };
 
-  useEffect(() => {
-    loadInstrutoras();
-  }, []);
+  // Carrega dados ao abrir a tela
+  useFocusEffect(
+    useCallback(() => {
+      loadInstrutoras();
+      AsyncStorage.multiGet(['@userTipo', '@userId']).then((kv) => {
+        const map = Object.fromEntries(kv);
+        setIsOwner(map['@userTipo'] === 'estudio');
+        setIsInstrutora(map['@userTipo'] === 'instrutora');
+        setCurrentUserId(map['@userId'] || null);
+      });
+    }, [])
+  );
 
-  // Recarregar dados quando a tela ganha foco (volta da tela de atribuicao)
-  useEffect(() => {
-    const unsubscribe = navigation.addListener('focus', () => {
-      checkForUpdates();
-    });
-    return unsubscribe;
-  }, [navigation]);
-
-  // Verificar se precisa atualizar (chamado no focus)
-  const checkForUpdates = async () => {
-    try {
-      const needsUpdate = await AsyncStorage.getItem('@cache_needs_update');
-      if (needsUpdate === 'true') {
-        await AsyncStorage.removeItem('@cache_needs_update');
-        setRefreshing(true);
-        await fetchFromAPI(true);
-      }
-    } catch (error) {
-      console.error('Erro ao verificar atualizações:', error);
-    }
-  };
-
-  // Carregar do cache primeiro, depois da API se necessário
+  // Cache local desativado — sempre busca fresco da API (Redis alivia o servidor).
   const loadInstrutoras = async () => {
     try {
-      // Tentar carregar do cache primeiro
-      const cachedInstrutoras = await AsyncStorage.getItem(CACHE_KEYS.INSTRUTORAS);
-      const cachedAtribuicoes = await AsyncStorage.getItem(CACHE_KEYS.ATRIBUICOES);
-
-      if (cachedInstrutoras && cachedAtribuicoes) {
-        const instData = JSON.parse(cachedInstrutoras);
-        const atribData = JSON.parse(cachedAtribuicoes);
-        setInstrutoras(instData);
-        setAtribuicoes(atribData);
-        setLoading(false);
-
-        // Verificar se precisa atualizar
-        const needsUpdate = await AsyncStorage.getItem('@cache_needs_update');
-        if (needsUpdate !== 'true') {
-          setRefreshing(false);
-          return;
-        }
-      }
-
-      // Buscar da API
-      await fetchFromAPI(!cachedInstrutoras);
+      setLoading(true);
+      await loadLocalData();
     } catch (error) {
-      console.error('Erro ao carregar instrutoras:', error);
-      Alert.alert('Erro', 'Falha ao carregar dados');
+      console.error('❌ Erro ao carregar:', error);
+    } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   };
 
-  // Buscar dados da API e salvar no cache
-  const fetchFromAPI = async (showLoading = true) => {
+  // Busca instrutoras + atribuições direto da API (sem SQLite local), escopado por estúdio.
+  const loadLocalData = async () => {
+    const eid = await AsyncStorage.getItem('@estudioId');
+    const params = eid ? { estudio_id: eid } : null;
+    const [instrutorasRes, atribuicoesRes] = await Promise.all([
+      fetchList(API_ENDPOINTS.INSTRUTORAS.BASE, params),
+      fetchList(API_ENDPOINTS.ATRIBUICOES.BASE, params),
+    ]);
+
+    const todas = instrutorasRes.success ? (instrutorasRes.data || []) : [];
+    const atribuicoesData = atribuicoesRes.success ? (atribuicoesRes.data || []) : [];
+    const userId = await AsyncStorage.getItem('@userId');
+    const tipo = await AsyncStorage.getItem('@userTipo');
+    // Instrutora só vê a própria linha; dona vê todas.
+    const instrutorasData = tipo === 'instrutora'
+      ? todas.filter((i) => String(i.id) === String(userId))
+      : todas;
+
+    setInstrutoras(instrutorasData);
+    setAtribuicoes(
+      tipo === 'instrutora'
+        ? atribuicoesData.filter((a) => String(a.instrutora_id) === String(userId))
+        : atribuicoesData
+    );
+
+    // Alunos ÚNICOS por instrutora — vem pronto do backend (COUNT DISTINCT).
+    const alunosCount = {};
+    for (const inst of instrutorasData) {
+      alunosCount[inst.id] = inst.total_alunos || 0;
+    }
+    setAlunosPorInstrutora(alunosCount);
+
+    console.log(`✅ ${instrutorasData.length} instrutoras carregadas da API`);
+  };
+
+  // Sincroniza com API e salva no banco local
+  const syncFromAPI = async () => {
     try {
-      // Buscar instrutoras e atribuições em paralelo
+      // Sincronizar instrutoras e atribuições
+      await syncService.syncInstrutoras();
+      await syncService.syncAtribuicoes();
+
+      // Atualizar timestamp no AsyncStorage
+      await AsyncStorage.setItem(CACHE_KEY, Date.now().toString());
+      console.log('⏰ Timestamp atualizado no cache');
+
+      // Recarregar dados locais
+      await loadLocalData();
+      setLoading(false);
+
+      console.log('✅ Sincronização completa');
+    } catch (error) {
+      console.error('❌ Erro ao sincronizar:', error);
+      setLoading(false);
+    }
+  };
+
+  // Pull-to-refresh: força sincronização manual
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await AsyncStorage.removeItem(CACHE_KEY); // Força atualização
+    console.log('🔄 Pull-to-refresh: forçando sincronização...');
+    await syncFromAPI();
+    setRefreshing(false);
+  };
+
+  /**
+   * DEPRECATED - mantido para compatibilidade
+   */
+  const fetchFromAPI = async () => {
+    try {
+      console.log('🔄 Sincronizando instrutoras com API...');
+
+      const eid = await AsyncStorage.getItem('@estudioId');
+      const params = eid ? { estudio_id: eid } : null;
       const [instrutorasResult, atribuicoesResult] = await Promise.all([
-        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE),
-        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE),
+        fetchList(API_ENDPOINTS.INSTRUTORAS.BASE, params),
+        fetchList(API_ENDPOINTS.ATRIBUICOES.BASE, params),
       ]);
 
       if (instrutorasResult.success) {
         const instrutorasData = instrutorasResult.data;
         const atribuicoesData = atribuicoesResult.success ? atribuicoesResult.data : [];
 
-        // Salvar no cache
-        await AsyncStorage.multiSet([
-          [CACHE_KEYS.INSTRUTORAS, JSON.stringify(instrutorasData)],
-          [CACHE_KEYS.ATRIBUICOES, JSON.stringify(atribuicoesData)],
-          [CACHE_KEYS.LAST_UPDATE, new Date().toISOString()],
-        ]);
-        await AsyncStorage.removeItem('@cache_needs_update');
+        // Salvar no banco local (SQLite)
+        await syncService.syncInstrutoras();
+        await syncService.syncAtribuicoes();
 
         setInstrutoras(instrutorasData);
         setAtribuicoes(atribuicoesData);
+
+        console.log('✅ Instrutoras sincronizadas');
       } else {
         Alert.alert('Erro', instrutorasResult.error || 'Não foi possível carregar as instrutoras');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão com o servidor');
-      console.error('Erro ao carregar instrutoras:', error);
+      console.error('❌ Erro ao sincronizar instrutoras:', error);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  };
-
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchFromAPI(false); // Forçar busca da API no pull-to-refresh
   };
 
   const handleRemoveInstrutora = (instrutora) => {
@@ -159,18 +197,12 @@ export default function ListarInstrutorasScreen({ navigation }) {
       const result = await deleteResource(endpoint);
 
       if (result.success) {
-        // Atualizar estado local
-        const updatedInstrutoras = instrutoras.filter((i) => i.id !== instrutoraId);
-        const updatedAtribuicoes = atribuicoes.filter((a) => a.instrutora !== instrutoraId);
+        // Deletar do SQLite
+        await databaseService.delete('usuarios', 'id = ?', [instrutoraId]);
+        console.log(`✅ Instrutora ${instrutoraId} removida do banco local`);
 
-        setInstrutoras(updatedInstrutoras);
-        setAtribuicoes(updatedAtribuicoes);
-
-        // Atualizar cache
-        await AsyncStorage.multiSet([
-          [CACHE_KEYS.INSTRUTORAS, JSON.stringify(updatedInstrutoras)],
-          [CACHE_KEYS.ATRIBUICOES, JSON.stringify(updatedAtribuicoes)],
-        ]);
+        // Recarregar dados locais
+        await loadLocalData();
 
         Alert.alert('Sucesso!', 'Instrutora removida com sucesso');
       } else {
@@ -191,7 +223,7 @@ export default function ListarInstrutorasScreen({ navigation }) {
 
   // Calcular total de horários de uma instrutora baseado nas atribuições
   const getTotalHorarios = (instrutoraId) => {
-    return atribuicoes.filter(a => a.instrutora === instrutoraId).length;
+    return atribuicoes.filter(a => a.instrutora_id === instrutoraId).length;
   };
 
   const renderInstrutora = (instrutora) => {
@@ -201,9 +233,9 @@ export default function ListarInstrutorasScreen({ navigation }) {
       ? nomeCompleto.split(' ').map(n => n.charAt(0)).join('').slice(0, 2).toUpperCase()
       : instrutora.email.charAt(0).toUpperCase();
 
-    // Calcular estatísticas a partir das atribuições locais (dados reais)
+    // Calcular estatísticas a partir dos dados locais (SQLite)
     const totalHorarios = getTotalHorarios(instrutora.id);
-    const totalAlunos = instrutora.total_alunos || 0;
+    const totalAlunos = alunosPorInstrutora[instrutora.id] || 0;
 
     return (
       <View
@@ -219,22 +251,12 @@ export default function ListarInstrutorasScreen({ navigation }) {
           activeOpacity={0.7}
         >
           {/* Avatar */}
-          {instrutora.foto_perfil_url ? (
-            <Image
-              source={{ uri: instrutora.foto_perfil_url }}
-              style={styles.avatar}
-              onError={() => {
-                const updated = instrutoras.map(i =>
-                  i.id === instrutora.id ? { ...i, foto_perfil_url: null } : i
-                );
-                setInstrutoras(updated);
-              }}
-            />
-          ) : (
-            <View style={[styles.avatarPlaceholder, { backgroundColor: theme.primary }]}>
-              <Text style={styles.avatarText}>{iniciais}</Text>
-            </View>
-          )}
+          <Avatar
+            foto={instrutora.foto_perfil_url || instrutora.foto_perfil}
+            nome={nomeCompleto || instrutora.email}
+            size={60}
+            color={theme.primary}
+          />
 
           {/* Informações */}
           <View style={styles.infoContainer}>
@@ -245,28 +267,22 @@ export default function ListarInstrutorasScreen({ navigation }) {
               📧 {instrutora.email}
             </Text>
             <Text style={[styles.cpf, { color: theme.textSecondary }]}>
-              🆔 {formatCPF(instrutora.cpf_cnpj)}
+              🆔 ID: {instrutora.id}
             </Text>
 
             {/* Estatísticas em linha */}
-            {(totalHorarios > 0 || totalAlunos > 0) && (
-              <View style={styles.statsRow}>
-                {totalHorarios > 0 && (
-                  <View style={[styles.statPill, { backgroundColor: theme.info + '20' }]}>
-                    <Text style={[styles.statPillText, { color: theme.info }]}>
-                      🕐 {totalHorarios} {totalHorarios === 1 ? 'horário' : 'horários'}
-                    </Text>
-                  </View>
-                )}
-                {totalAlunos > 0 && (
-                  <View style={[styles.statPill, { backgroundColor: theme.primary + '20' }]}>
-                    <Text style={[styles.statPillText, { color: theme.primary }]}>
-                      👥 {totalAlunos} {totalAlunos === 1 ? 'aluno' : 'alunos'}
-                    </Text>
-                  </View>
-                )}
+            <View style={styles.statsRow}>
+              <View style={[styles.statPill, { backgroundColor: theme.purple + '20' }]}>
+                <Text style={[styles.statPillText, { color: theme.purple }]}>
+                  🕐 {totalHorarios} {totalHorarios === 1 ? 'horário' : 'horários'}
+                </Text>
               </View>
-            )}
+              <View style={[styles.statPill, { backgroundColor: theme.success + '20' }]}>
+                <Text style={[styles.statPillText, { color: theme.success }]}>
+                  👥 {totalAlunos} {totalAlunos === 1 ? 'aluno' : 'alunos'}
+                </Text>
+              </View>
+            </View>
           </View>
         </TouchableOpacity>
 
@@ -285,16 +301,18 @@ export default function ListarInstrutorasScreen({ navigation }) {
             </Text>
           </TouchableOpacity>
 
-          {/* Botão Remover */}
-          <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: theme.danger + '20' }]}
-            onPress={() => handleRemoveInstrutora(instrutora)}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.actionButtonText, { color: theme.danger }]}>
-              🗑️
-            </Text>
-          </TouchableOpacity>
+          {/* Botão Remover — só a dona */}
+          {isOwner && (
+            <TouchableOpacity
+              style={[styles.actionButton, { backgroundColor: theme.danger + '20' }]}
+              onPress={() => handleRemoveInstrutora(instrutora)}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.actionButtonText, { color: theme.danger }]}>
+                🗑️
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
     );
@@ -302,6 +320,7 @@ export default function ListarInstrutorasScreen({ navigation }) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}
@@ -313,7 +332,7 @@ export default function ListarInstrutorasScreen({ navigation }) {
           <Text style={{ fontSize: 28, color: theme.text }}>‹</Text>
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: theme.text }]}>
-          Instrutoras
+          {isInstrutora ? 'Meus Horários' : 'Instrutoras'}
         </Text>
         <TouchableOpacity
           style={styles.themeButton}
@@ -375,19 +394,21 @@ export default function ListarInstrutorasScreen({ navigation }) {
               <Text style={[styles.emptySubtitle, { color: theme.textSecondary }]}>
                 Adicione instrutoras para gerenciar o estúdio
               </Text>
-              <TouchableOpacity
-                style={[styles.addButton, { backgroundColor: theme.primary }]}
-                onPress={() => navigation.navigate('AdicionarInstrutoraScreen')}
-              >
-                <Text style={styles.addButtonText}>
-                  ➕ Adicionar Instrutora
-                </Text>
-              </TouchableOpacity>
+              {isOwner && (
+                <TouchableOpacity
+                  style={[styles.addButton, { backgroundColor: theme.primary }]}
+                  onPress={() => navigation.navigate('AdicionarInstrutoraScreen')}
+                >
+                  <Text style={styles.addButtonText}>
+                    ➕ Adicionar Instrutora
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
 
-          {/* Botão Adicionar (quando há instrutoras) */}
-          {instrutoras.length > 0 && (
+          {/* Botão Adicionar (quando há instrutoras) — só a dona */}
+          {instrutoras.length > 0 && isOwner && (
             <TouchableOpacity
               style={[styles.floatingAddButton, { backgroundColor: theme.primary }]}
               onPress={() => navigation.navigate('AdicionarInstrutoraScreen')}
@@ -421,7 +442,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -467,7 +488,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   counterNumber: {
@@ -500,7 +521,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   cardContent: {
@@ -629,7 +650,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
     shadowRadius: 8,
-    elevation: 5,
+    elevation: 0,
   },
 
   floatingAddButtonText: {

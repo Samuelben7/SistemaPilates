@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View, Image, Text, ActivityIndicator } from 'react-native';
+import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { syncPushToken } from '../services/notifications';
+
+const MOVA_PURPLE = '#8b3dff';
 
 export default function SplashScreen({ navigation }) {
-  const [studioLogo, setStudioLogo] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -13,81 +16,71 @@ export default function SplashScreen({ navigation }) {
 
   const checkAuthAndLoadLogo = async () => {
     try {
-      // Busca o token e logo do estúdio
       const token = await AsyncStorage.getItem('@accessToken');
       const userId = await AsyncStorage.getItem('@userId');
-      const logoUrl = await AsyncStorage.getItem('@estudioLogo');
-
-      console.log('🔍 Verificando autenticação...');
-      console.log('Token:', token ? 'Existe ✅' : 'Não existe ❌');
-      console.log('UserID:', userId);
-      console.log('Logo Estúdio:', logoUrl || 'Sem logo');
-
-      // Se tiver logo do estúdio, guarda para exibir
-      if (logoUrl) {
-        setStudioLogo(logoUrl);
-      }
 
       setLoading(false);
+      await new Promise((resolve) => setTimeout(resolve, 1800));
 
-      // Aguarda 2 segundos para mostrar o splash
-      await new Promise(resolve => setTimeout(resolve, 2000));
-
-      // Decide para onde navegar
       if (token && userId) {
-        console.log('✅ Usuário autenticado! Indo para HomeScreen...');
-        navigation.replace('HomeScreen');
+        await syncPushToken({ force: true });
+        const tipo = await AsyncStorage.getItem('@userTipo');
+        if (tipo === 'admin') {
+          navigation.replace('AdminHomeScreen');
+        } else {
+          navigation.replace('HomeScreen');
+        }
       } else {
-        console.log('📝 Sem credenciais salvas, indo para Register');
         navigation.replace('Register');
       }
     } catch (error) {
       console.error('❌ Erro ao verificar autenticação:', error);
       setLoading(false);
-      
-      // Aguarda e vai para Register em caso de erro
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise((resolve) => setTimeout(resolve, 1800));
       navigation.replace('Register');
     }
   };
 
   return (
     <View style={styles.container}>
-      <StatusBar style="dark" />
-      
-      {/* Logo Principal */}
+      <StatusBar style="light" />
+
+      <View
+        style={[
+          styles.orb,
+          {
+            backgroundColor: MOVA_PURPLE,
+            shadowColor: MOVA_PURPLE,
+            shadowOpacity: 0.85,
+            shadowRadius: 30,
+            shadowOffset: { width: 0, height: 0 },
+          },
+        ]}
+      />
+      <BlurView
+        intensity={90}
+        tint="dark"
+        experimentalBlurMethod="dimezisBlurView"
+        style={StyleSheet.absoluteFill}
+      />
+
       {!loading && (
-        <>
-          {studioLogo ? (
-            // Tem logo do estúdio - mostra ele grande
-            <View style={styles.logoContainer}>
-              <Image 
-                source={{ uri: studioLogo }}
-                style={styles.studioLogo}
-                resizeMode="contain"
-              />
-              
-              {/* Logo da empresa pequeno embaixo */}
-              <Image 
-                source={require('../assets/logo.png')} 
-                style={styles.companyLogoSmall}
-                resizeMode="contain"
-              />
-            </View>
-          ) : (
-            // Sem logo do estúdio - mostra logo da empresa grande
-            <Image 
-              source={require('../assets/logo.png')} 
-              style={styles.logo}
-              resizeMode="contain"
-            />
-          )}
-        </>
+        <View style={styles.brand}>
+          <Image
+            source={require('../assets/logo.png')}
+            style={styles.logo}
+            resizeMode="contain"
+          />
+          <Text style={styles.brandName}>Mova</Text>
+        </View>
       )}
 
-      {/* Loading inicial */}
       {loading && (
-        <ActivityIndicator size="large" color="#000" style={styles.loader} />
+        <ActivityIndicator
+          size="large"
+          color={MOVA_PURPLE}
+          style={styles.loader}
+        />
       )}
 
       <Text style={styles.version}>Versão 1.0.1</Text>
@@ -98,30 +91,32 @@ export default function SplashScreen({ navigation }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#0d0616',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoContainer: {
+  orb: {
+    position: 'absolute',
+    width: 420,
+    height: 420,
+    borderRadius: 9999,
+    opacity: 0.45,
+    alignSelf: 'center',
+  },
+  brand: {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Logo grande (quando não tem estúdio)
   logo: {
-    width: 300,
-    height: 300,
+    width: 240,
+    height: 160,
   },
-  // Logo do estúdio (grande)
-  studioLogo: {
-    width: 280,
-    height: 280,
-    marginBottom: 30,
-  },
-  // Logo da empresa pequeno (quando tem estúdio)
-  companyLogoSmall: {
-    width: 80,
-    height: 80,
-    
+  brandName: {
+    color: '#ffffff',
+    fontSize: 30,
+    fontWeight: '800',
+    marginTop: 8,
+    letterSpacing: 0.4,
   },
   loader: {
     marginTop: 20,
@@ -130,6 +125,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 50,
     fontSize: 12,
-    color: '#999999',
+    color: 'rgba(255,255,255,0.5)',
   },
 });

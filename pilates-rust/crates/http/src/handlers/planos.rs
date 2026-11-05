@@ -1,12 +1,10 @@
-//! Handlers de Planos — CRUD com validação + cálculo de valor_por_aula.
+//! Handlers de Planos — CRUD com DTOs denormalizados.
 
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
-use chrono::NaiveDate;
-use db::repos::{plano_repo::PlanoRepo, Repository};
 use pilates_core::domain::{
     plano::{Plano, PlanoInput},
     status::{Periodicidade, TipoPlano},
@@ -14,7 +12,8 @@ use pilates_core::domain::{
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::{errors::ApiResult, state::AppState};
+use crate::{dto::plano_to_dto, errors::ApiResult, state::AppState};
+use db::repos::Repository as _;
 
 #[derive(Debug, Deserialize)]
 pub struct PlanoListQuery {
@@ -23,36 +22,44 @@ pub struct PlanoListQuery {
 
 pub async fn list(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Query(q): Query<PlanoListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = PlanoRepo::new(state.pool.inner.clone());
-    let planos = if let Some(estudio_id) = q.estudio {
-        repo.list_by_estudio(estudio_id).await?
-    } else {
-        repo.list().await?
+    let repo = db::repos::plano_repo::PlanoRepo::new(state.pool.inner.clone());
+    // Tenancy obrigatória: query OU estúdio do usuário. Nunca todos.
+    let eid = match q.estudio.or(user.estudio_atual(&state.pool.inner).await) {
+        Some(e) => e,
+        None => return Ok(Json(serde_json::json!([]))),
     };
-    Ok(Json(serde_json::json!(planos)))
+    let planos = repo.list_by_estudio(eid).await?;
+
+    // denormalizar estudio_nome em cada um
+    let mut dtos = Vec::with_capacity(planos.len());
+    for p in planos {
+        let estudio_nome = estudo_nome_from_id(&state, p.estudio_id).await;
+        dtos.push(plano_to_dto(&p, &estudio_nome));
+    }
+    Ok(Json(serde_json::json!(dtos)))
 }
 
 pub async fn retrieve(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = PlanoRepo::new(state.pool.inner.clone());
-    let plano = repo
-        .find(id)
-        .await?
-        .ok_or(crate::errors::ApiError::NotFound(format!("Plano {} não encontrado", id)))?;
-    Ok(Json(serde_json::json!(plano)))
+    let repo = db::repos::plano_repo::PlanoRepo::new(state.pool.inner.clone());
+    let plano = repo.find(id).await?.ok_or(crate::errors::ApiError::NotFound(
+        format!("Plano {} não encontrado", id),
+    ))?;
+    let estudio_nome = estudo_nome_from_id(&state, plano.estudio_id).await;
+    Ok(Json(plano_to_dto(&plano, &estudio_nome)))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct PlanoCreate {
     pub estudio_id: i64,
-    pub estudio: Option<i64>, // alias
+    pub estudio: Option<i64>,
     pub nome: String,
-    #[serde(rename = "tipo")]
-    pub tipo_str: String,
+    pub tipo: String,
     pub periodicidade: String,
     pub vezes_por_semana: Option<i32>,
     pub quantidade_aulas: Option<i32>,
@@ -63,10 +70,13 @@ pub struct PlanoCreate {
 
 pub async fn create(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Json(body): Json<PlanoCreate>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    // Tenancy: só cria plano no próprio estúdio.
+    user.require_owns_estudio(&state.pool.inner, body.estudio_id).await?;
     let estudio_id = body.estudio_id;
-    let tipo = parse_tipo(&body.tipo_str)?;
+    let tipo = parse_tipo(&body.tipo)?;
     let periodicidade = parse_periodicidade(&body.periodicidade)?;
     let input = PlanoInput {
         estudio_id,
@@ -99,9 +109,10 @@ pub async fn create(
         criado_em: agora,
         atualizado_em: agora,
     };
-    let repo = PlanoRepo::new(state.pool.inner.clone());
+    let repo = db::repos::plano_repo::PlanoRepo::new(state.pool.inner.clone());
     let created = repo.create(&db_p).await?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!(created))))
+    let estudio_nome = estudo_nome_from_id(&state, created.estudio_id).await;
+    Ok((StatusCode::CREATED, Json(plano_to_dto(&created, &estudio_nome))))
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,14 +127,16 @@ pub struct PlanoPatch {
 
 pub async fn update(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Path(id): Path<i64>,
     Json(body): Json<PlanoPatch>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = PlanoRepo::new(state.pool.inner.clone());
-    let atual = repo
-        .find(id)
-        .await?
-        .ok_or(crate::errors::ApiError::NotFound(format!("Plano {} não encontrado", id)))?;
+    let repo = db::repos::plano_repo::PlanoRepo::new(state.pool.inner.clone());
+    let atual = repo.find(id).await?.ok_or(crate::errors::ApiError::NotFound(
+        format!("Plano {} não encontrado", id),
+    ))?;
+    // Tenancy: só a dona do estúdio dono do plano pode editar.
+    user.require_owns_estudio(&state.pool.inner, atual.estudio_id).await?;
 
     let tipo = parse_tipo(&atual.tipo)?;
     let periodicidade = parse_periodicidade(&atual.periodicidade)?;
@@ -157,15 +170,21 @@ pub async fn update(
         atualizado_em: chrono::Utc::now(),
     };
     let updated = repo.update(&novo).await?;
-    Ok(Json(serde_json::json!(updated)))
+    let estudio_nome = estudo_nome_from_id(&state, updated.estudio_id).await;
+    Ok(Json(plano_to_dto(&updated, &estudio_nome)))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
+    user: crate::extractors::AuthUser,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let repo = PlanoRepo::new(state.pool.inner.clone());
-    // Regra do Django: não permite excluir plano com matrículas ativas
+    let repo = db::repos::plano_repo::PlanoRepo::new(state.pool.inner.clone());
+    // Tenancy: confere que o plano é do estúdio da dona antes de excluir.
+    let plano = repo.find(id).await?.ok_or(crate::errors::ApiError::NotFound(
+        format!("Plano {} não encontrado", id),
+    ))?;
+    user.require_owns_estudio(&state.pool.inner, plano.estudio_id).await?;
     let count: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM matricula_plano WHERE plano_id = $1 AND status = 'ativo'",
     )
@@ -180,6 +199,14 @@ pub async fn delete(
     }
     repo.delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn estudo_nome_from_id(state: &AppState, estudio_id: i64) -> String {
+    sqlx::query_scalar::<_, String>("SELECT nome FROM estudio WHERE id = $1")
+        .bind(estudio_id)
+        .fetch_one(&state.pool.inner)
+        .await
+        .unwrap_or_default()
 }
 
 fn parse_tipo(s: &str) -> Result<TipoPlano, crate::errors::ApiError> {

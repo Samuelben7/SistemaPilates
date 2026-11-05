@@ -1,0 +1,22 @@
+# Builder local compatível com a VPS Ubuntu 22.04.
+# O container existe apenas durante a compilação; produção usa binários systemd.
+FROM rust:1.88-slim-bookworm AS builder
+
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    binutils \
+    ca-certificates \
+    gcc \
+    libssl-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+ENV CARGO_BUILD_JOBS=2
+
+COPY . .
+
+RUN cargo build --release --locked --bin pilates-api --bin pilates-worker && \
+    strip /build/target/release/pilates-api && \
+    strip /build/target/release/pilates-worker
+
+CMD ["bash", "-lc", "file target/release/pilates-api target/release/pilates-worker"]

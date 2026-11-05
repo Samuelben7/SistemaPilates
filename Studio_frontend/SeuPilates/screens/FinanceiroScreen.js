@@ -13,6 +13,7 @@ import {
   ActivityIndicator,
   Image,
   Platform,
+  KeyboardAvoidingView,
   Share,
   Animated,
   Easing,
@@ -20,10 +21,11 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
 import BottomTabBar from '../components/BottomTabBar';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import { fetchList, createResource, updateResource, patchResource, apiPost } from '../services/apiService';
+import { fetchList, fetchDetail, createResource, updateResource, patchResource, apiPost, resolveFotoUrl } from '../services/apiService';
 import { API_ENDPOINTS } from '../config/api';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -47,9 +49,13 @@ const DonutChart = ({ data, size = 180, centerText, centerValue, theme }) => {
   const [animProgress, setAnimProgress] = useState(0);
   const progressAnim = useRef(new Animated.Value(0)).current;
 
-  const total = data.reduce((sum, item) => sum + item.valor, 0);
+  // Decimal do backend chega como STRING no JSON — normaliza cada valor pra Number,
+  // senão `sum + item.valor` concatena e `.toFixed` quebra.
+  const norm = data.map((item) => ({ ...item, valor: Number(item.valor) || 0 }));
 
-  const segments = data.map((item) => ({
+  const total = norm.reduce((sum, item) => sum + item.valor, 0);
+
+  const segments = norm.map((item) => ({
     ...item,
     percentage: total > 0 ? (item.valor / total) * 100 : 0,
   }));
@@ -189,6 +195,9 @@ const DonutChart = ({ data, size = 180, centerText, centerValue, theme }) => {
 // COMPONENTE GRAFICO DE BARRAS (EVOLUCAO MENSAL)
 // ==========================================
 const BarChart = ({ data, height = 180, theme }) => {
+  const scrollRef = useRef(null);
+  const [sc, setSc] = useState({ x: 0, contentW: 0, layoutW: 0 });
+
   if (!data || data.length === 0) {
     return (
       <View style={[styles.emptyChart, { height }]}>
@@ -199,13 +208,13 @@ const BarChart = ({ data, height = 180, theme }) => {
     );
   }
 
-  // Cores do grafico
-  const COR_LUCRO = '#34c759';  // Verde - Lucro Estudio
-  const COR_INSTRUTORAS = '#af52de'; // Roxo - Pagamento Instrutoras
+  // Cores do grafico (igual ao circular - mais bonito)
+  const COR_ENTRADAS = '#34c759';  // Verde - Entradas (Planos/Matrículas)
+  const COR_SAIDAS = '#af52de'; // Roxo - Saídas (Pagamento Instrutoras)
 
   // Encontrar valor maximo para escala (considerando ambas as barras)
   const maxValue = Math.max(...data.map(d =>
-    Math.max(d.lucro || 0, d.valor_instrutora || 0)
+    Math.max(Number(d.valor_entradas) || 0, Number(d.valor_instrutora) || 0)
   ));
 
   const barWidth = 24;
@@ -220,69 +229,94 @@ const BarChart = ({ data, height = 180, theme }) => {
     return Math.round(value);
   };
 
+  // Setas só aparecem se há espaço para rolar naquela direção.
+  const canLeft = sc.x > 4;
+  const canRight = sc.x < sc.contentW - sc.layoutW - 4;
+  const scrollBy = (dir) => {
+    const step = sc.layoutW * 0.7 || groupWidth * 2;
+    const next = Math.max(0, Math.min(sc.contentW - sc.layoutW, sc.x + dir * step));
+    scrollRef.current?.scrollTo({ x: next, animated: true });
+  };
+
   return (
     <View style={{ height }}>
       {/* Legenda no topo */}
       <View style={styles.barChartLegend}>
         <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: COR_LUCRO }]} />
-          <Text style={[styles.legendText, { color: theme.textSecondary }]}>Lucro Estudio</Text>
+          <View style={[styles.legendDot, { backgroundColor: COR_ENTRADAS }]} />
+          <Text style={[styles.legendText, { color: theme.textSecondary }]}>Entradas (Planos)</Text>
         </View>
         <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: COR_INSTRUTORAS }]} />
-          <Text style={[styles.legendText, { color: theme.textSecondary }]}>Instrutoras</Text>
+          <View style={[styles.legendDot, { backgroundColor: COR_SAIDAS }]} />
+          <Text style={[styles.legendText, { color: theme.textSecondary }]}>Saídas (Instrutoras)</Text>
         </View>
       </View>
 
-      {/* Grafico com scroll horizontal */}
+      {/* Grafico com scroll horizontal + setas de navegação */}
+      <View style={{ flex: 1, justifyContent: 'center' }}>
       <ScrollView
+        ref={scrollRef}
         horizontal
-        showsHorizontalScrollIndicator={true}
+        showsHorizontalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          const x = e.nativeEvent.contentOffset.x;
+          setSc((s) => ({ ...s, x }));
+        }}
+        onLayout={(e) => {
+          const layoutW = e.nativeEvent.layout.width;
+          setSc((s) => ({ ...s, layoutW }));
+        }}
+        onContentSizeChange={(w) => setSc((s) => ({ ...s, contentW: w }))}
         contentContainerStyle={styles.barChartScrollContent}
       >
         <View style={[styles.barChartContainer, { height: chartHeight }]}>
           <View style={styles.barChartBars}>
             {data.map((item, index) => {
-              const valorLucro = item.lucro || 0;
-              const valorInstrutoras = item.valor_instrutora || 0;
+              const valorEntradas = Number(item.valor_entradas) || 0;
+              const valorSaidas = Number(item.valor_instrutora) || 0;
 
-              const barHeightLucro = maxValue > 0 ? (valorLucro / maxValue) * (chartHeight - 60) : 0;
-              const barHeightInstrutoras = maxValue > 0 ? (valorInstrutoras / maxValue) * (chartHeight - 60) : 0;
+              const barHeightEntradas = maxValue > 0 ? (valorEntradas / maxValue) * (chartHeight - 60) : 0;
+              const barHeightSaidas = maxValue > 0 ? (valorSaidas / maxValue) * (chartHeight - 60) : 0;
 
               return (
-                <View key={index} style={[styles.barGroupItem, { width: groupWidth }]}>
+                <View key={index} style={[styles.barGroupItem, { width: groupWidth, height: '100%', justifyContent: 'space-between' }]}>
+                  {/* Mês no topo (mais intuitivo) */}
+                  <Text style={[styles.barMonthTop, { color: theme.text }]}>
+                    {item.mes || item.mes_nome || item.dia || ''}
+                  </Text>
                   {/* Barras lado a lado */}
                   <View style={styles.barPairContainer}>
-                    {/* Barra Lucro (Verde) */}
+                    {/* Barra Entradas (Verde) */}
                     <View style={styles.barWithValue}>
-                      <Text style={[styles.barValueTop, { color: COR_LUCRO }]}>
-                        {formatValue(valorLucro)}
+                      <Text style={[styles.barValueTop, { color: COR_ENTRADAS }]}>
+                        {formatValue(valorEntradas)}
                       </Text>
                       <View
                         style={[
                           styles.bar,
                           {
-                            height: Math.max(barHeightLucro, 4),
+                            height: Math.max(barHeightEntradas, 4),
                             width: barWidth,
-                            backgroundColor: COR_LUCRO,
+                            backgroundColor: COR_ENTRADAS,
                             borderTopLeftRadius: 4,
                             borderTopRightRadius: 4,
                           },
                         ]}
                       />
                     </View>
-                    {/* Barra Instrutoras (Roxo) */}
+                    {/* Barra Saídas (Vermelho) */}
                     <View style={[styles.barWithValue, { marginLeft: 4 }]}>
-                      <Text style={[styles.barValueTop, { color: COR_INSTRUTORAS }]}>
-                        {formatValue(valorInstrutoras)}
+                      <Text style={[styles.barValueTop, { color: COR_SAIDAS }]}>
+                        {formatValue(valorSaidas)}
                       </Text>
                       <View
                         style={[
                           styles.bar,
                           {
-                            height: Math.max(barHeightInstrutoras, 4),
+                            height: Math.max(barHeightSaidas, 4),
                             width: barWidth,
-                            backgroundColor: COR_INSTRUTORAS,
+                            backgroundColor: COR_SAIDAS,
                             borderTopLeftRadius: 4,
                             borderTopRightRadius: 4,
                           },
@@ -291,16 +325,33 @@ const BarChart = ({ data, height = 180, theme }) => {
                     </View>
                   </View>
 
-                  {/* Label do mes */}
-                  <Text style={[styles.barLabel, { color: theme.text }]}>
-                    {item.mes_nome || item.dia}
-                  </Text>
                 </View>
               );
             })}
           </View>
         </View>
       </ScrollView>
+
+      {/* Setas sofisticadas — só aparecem se dá pra rolar */}
+      {canLeft && (
+        <TouchableOpacity
+          style={[styles.chartArrow, styles.chartArrowLeft, { backgroundColor: theme.card, borderColor: theme.border }]}
+          onPress={() => scrollBy(-1)}
+          activeOpacity={0.85}
+        >
+          <Text style={[styles.chartArrowText, { color: theme.primary }]}>‹</Text>
+        </TouchableOpacity>
+      )}
+      {canRight && (
+        <TouchableOpacity
+          style={[styles.chartArrow, styles.chartArrowRight, { backgroundColor: theme.card, borderColor: theme.border }]}
+          onPress={() => scrollBy(1)}
+          activeOpacity={0.85}
+        >
+          <Text style={[styles.chartArrowText, { color: theme.primary }]}>›</Text>
+        </TouchableOpacity>
+      )}
+      </View>
     </View>
   );
 };
@@ -337,6 +388,7 @@ export default function FinanceiroScreen({ navigation }) {
   const [selectedInstrutoraDetail, setSelectedInstrutoraDetail] = useState(null);
   const [showPercentualModal, setShowPercentualModal] = useState(false);
   const [novoPercentual, setNovoPercentual] = useState('');
+  const [novoPercentualTotalpass, setNovoPercentualTotalpass] = useState('');
   const [salvandoPercentual, setSalvandoPercentual] = useState(false);
 
   // Estados de relatorio
@@ -346,6 +398,7 @@ export default function FinanceiroScreen({ navigation }) {
 
   // Estado do usuario
   const [userTipo, setUserTipo] = useState('estudio');
+  const [totalpassAtivo, setTotalpassAtivo] = useState(false);
 
   // ==========================================
   // MESES PARA FILTRO
@@ -405,6 +458,13 @@ export default function FinanceiroScreen({ navigation }) {
     loadDashboard();
   }, [loadDashboard]);
 
+  useEffect(() => {
+    (async () => {
+      const res = await fetchDetail('/finance/totalpass-credential/');
+      setTotalpassAtivo(!!(res.success && res.data?.configured && res.data?.ativo));
+    })();
+  }, []);
+
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     loadDashboard();
@@ -420,8 +480,13 @@ export default function FinanceiroScreen({ navigation }) {
     }
 
     const percentual = parseFloat(novoPercentual.replace(',', '.'));
+    const percentualTotalpass = parseFloat(String(novoPercentualTotalpass).replace(',', '.')) || 0;
     if (isNaN(percentual) || percentual < 0 || percentual > 100) {
       Alert.alert('Erro', 'Percentual deve estar entre 0 e 100');
+      return;
+    }
+    if (percentualTotalpass < 0 || percentualTotalpass > 100) {
+      Alert.alert('Erro', 'Percentual TotalPass deve estar entre 0 e 100');
       return;
     }
 
@@ -431,14 +496,15 @@ export default function FinanceiroScreen({ navigation }) {
       if (selectedInstrutoraDetail.contrato_id) {
         // Atualizar contrato existente
         const endpoint = API_ENDPOINTS.CONTRATOS.DETAIL(selectedInstrutoraDetail.contrato_id);
-        const result = await patchResource(endpoint, {
-          percentual_pagamento: percentual,
-        });
+        const payload = { percentual_pagamento: percentual };
+        if (totalpassAtivo) payload.percentual_totalpass = percentualTotalpass;
+        const result = await patchResource(endpoint, payload);
 
         if (result.success) {
           Alert.alert('Sucesso', 'Percentual atualizado com sucesso');
           setShowPercentualModal(false);
           setNovoPercentual('');
+          setNovoPercentualTotalpass('');
           loadDashboard();
         } else {
           Alert.alert('Erro', result.error || 'Falha ao atualizar percentual');
@@ -449,6 +515,7 @@ export default function FinanceiroScreen({ navigation }) {
         const result = await createResource(API_ENDPOINTS.CONTRATOS.BASE, {
           instrutora: selectedInstrutoraDetail.id,
           percentual_pagamento: percentual,
+          ...(totalpassAtivo ? { percentual_totalpass: percentualTotalpass } : {}),
           data_inicio: hoje,
           ativo: true,
         });
@@ -457,6 +524,7 @@ export default function FinanceiroScreen({ navigation }) {
           Alert.alert('Sucesso', 'Contrato criado com sucesso');
           setShowPercentualModal(false);
           setNovoPercentual('');
+          setNovoPercentualTotalpass('');
           loadDashboard();
         } else {
           Alert.alert('Erro', result.error || 'Falha ao criar contrato');
@@ -479,12 +547,15 @@ export default function FinanceiroScreen({ navigation }) {
 
     try {
       const params = {
-        instrutora_id: instrutora.id,
+        instrutora_id: instrutora.id ?? instrutora.instrutora_id,
         mes: mesSelecionado,
         ano: anoSelecionado,
       };
 
-      const result = await fetchList(`${API_ENDPOINTS.AULAS.BASE}relatorio_instrutora/`, params);
+      const result = await fetchList(
+        API_ENDPOINTS.FINANCEIRO.RELATORIO_MENSAL(instrutora.id ?? instrutora.instrutora_id),
+        { mes: mesSelecionado, ano: anoSelecionado }
+      );
 
       if (result.success) {
         setRelatorioData(result.data);
@@ -527,21 +598,92 @@ export default function FinanceiroScreen({ navigation }) {
     if (!relatorioData) return '';
 
     const { estudio, instrutora, periodo, aulas, resumo } = relatorioData;
-    const logoHtml = estudio.logo_url
-      ? `<img src="${estudio.logo_url}" style="width: 50px; height: 50px; object-fit: contain;" />`
-      : `<div style="width: 50px; height: 50px; background: #8B5CF6; border-radius: 25px; display: flex; align-items: center; justify-content: center; color: white; font-size: 18px; font-weight: bold;">${estudio.nome?.charAt(0) || 'S'}</div>`;
+    const aulasCedidas = relatorioData.aulas_cedidas || [];
+    const fmt = (v) => `R$ ${Number(v || 0).toFixed(2)}`;
+    const hhmm = (t) => (t || '').slice(0, 5);
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    // Logo do estúdio: resolve caminho relativo (/media/...) pra URL absoluta.
+    const logoUrl = estudio.logo_url ? resolveFotoUrl(estudio.logo_url) : '';
+    const logoHtml = logoUrl
+      ? `<img src="${logoUrl}" style="width: 54px; height: 54px; object-fit: contain; border-radius: 8px;" />`
+      : `<div style="width: 54px; height: 54px; background: #8B5CF6; border-radius: 12px; display: flex; align-items: center; justify-content: center; color: white; font-size: 20px; font-weight: bold;">${esc(estudio.nome?.charAt(0) || 'S')}</div>`;
+
+    // Foto da instrutora (também resolvida).
+    const fotoUrl = instrutora.foto_url ? resolveFotoUrl(instrutora.foto_url) : '';
+    const fotoHtml = fotoUrl
+      ? `<img src="${fotoUrl}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 20px; vertical-align: middle; margin-right: 8px;" />`
+      : `<span style="display:inline-block;width:40px;height:40px;border-radius:20px;background:#8B5CF6;color:#fff;text-align:center;line-height:40px;font-weight:bold;margin-right:8px;">${esc(instrutora.nome?.charAt(0) || 'I')}</span>`;
+
+    // Tag de tipo (reposição/substituição) na linha.
+    const tagTipo = (aula) => {
+      if (aula.reposicao) return ` <span style="background:#e8fbe8;color:#1f9d3a;padding:1px 5px;border-radius:4px;font-size:8px;font-weight:bold;">REPOSIÇÃO</span>`;
+      if (aula.eh_substituicao) return ` <span style="background:#fff2e0;color:#c26a00;padding:1px 5px;border-radius:4px;font-size:8px;font-weight:bold;">SUBSTITUIÇÃO${aula.substituiu ? ' de ' + esc(aula.substituiu) : ''}</span>`;
+      return '';
+    };
+
+    const STATUS_FALLBACK = {
+      finalizada: ['Realizada', 'Aula realizada — valor pago'],
+      nao_compareceu: ['Falta da aluna', 'Aluna faltou — valor não pago'],
+      ausencia_justificada: ['Falta justificada', 'Falta justificada da aluna — valor não pago'],
+      ausencia_profissional: ['Falta da instrutora', 'Instrutora faltou — valor não pago'],
+      confirmado: ['Confirmada', 'Presença confirmada — aguardando finalização'],
+      aguardando: ['Aguardando', 'Aula aguardando finalização'],
+    };
+    const statusInfo = (aula) => {
+      if (aula.status_label || aula.motivo) {
+        return { label: aula.status_label || '', motivo: aula.motivo || '' };
+      }
+      return {
+        label: STATUS_FALLBACK[aula.status]?.[0] || '',
+        motivo: STATUS_FALLBACK[aula.status]?.[1] || '',
+      };
+    };
+    const tagStatus = (aula) => {
+      const { label, motivo } = statusInfo(aula);
+      const cor = /falta|ausência|ausencia/i.test(aula.status || '') ? '#c62828' : '#555';
+      return `${label ? `<div style="font-size:8px;color:${cor};font-weight:bold;margin-top:2px;">${esc(label)}</div>` : ''}${motivo ? `<div style="font-size:8px;color:#777;margin-top:1px;">${esc(aula.motivo_valor || motivo)}</div>` : ''}`;
+    };
 
     const aulasRows = aulas.map((aula, index) => `
       <tr style="background: ${index % 2 === 0 ? '#f9f9f9' : '#ffffff'};">
-        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 10px;">${aula.data}</td>
-        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 10px;">${aula.horario}</td>
-        <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 10px;">${aula.aluno}</td>
-        <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 10px;">${aula.plano}</td>
-        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-size: 10px;">R$ ${aula.valor_aula.toFixed(2)}</td>
-        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 10px;">${aula.percentual}%</td>
-        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-weight: bold; color: #8B5CF6; font-size: 10px;">R$ ${aula.valor_instrutora.toFixed(2)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 9px;">${esc(aula.data)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 9px;">${hhmm(aula.horario_inicio)}-${hhmm(aula.horario_fim)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 9px;">${esc(aula.aluno_nome || aula.aluno || '')}${tagTipo(aula)}${tagStatus(aula)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 9px;">${esc(aula.plano || '-')}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-size: 9px;">${fmt(aula.valor_plano)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-size: 9px;">${fmt(aula.valor_aula)}</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 9px;">${aula.percentual ?? '-'}%</td>
+        <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-weight: bold; color: #8B5CF6; font-size: 9px;">${fmt(aula.valor_instrutora)}</td>
       </tr>
     `).join('');
+
+    // Seção "Aulas cedidas" (foi substituída) — valor zerado pra ela, foi p/ quem cobriu.
+    const cedidasHtml = aulasCedidas.length === 0 ? '' : `
+      <h4 style="margin: 18px 0 6px; font-size: 12px; color: #c26a00;">Aulas cedidas (cobertas por outra instrutora)</h4>
+      <p style="font-size: 9px; color: #666; margin: 0 0 6px;">Estas aulas foram dadas por outra instrutora — o valor foi pago a ela, então entram zeradas aqui.</p>
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 12%;">Data</th>
+            <th style="width: 14%;">Horário</th>
+            <th style="width: 34%;">Aluno</th>
+            <th style="width: 25%;">Cobriu</th>
+            <th style="width: 15%;">Seu valor</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${aulasCedidas.map((c, i) => `
+            <tr style="background: ${i % 2 === 0 ? '#f9f9f9' : '#ffffff'};">
+              <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 9px;">${esc(c.data)}</td>
+              <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: center; font-size: 9px;">${hhmm(c.horario_inicio)}</td>
+              <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 9px;">${esc(c.aluno_nome)}<div style="font-size:8px;color:#777;margin-top:2px;">${esc(c.motivo || 'Aula cedida — valor pago à substituta')}</div></td>
+              <td style="padding: 4px 6px; border: 1px solid #ddd; font-size: 9px;">${esc(c.cobriu)}</td>
+              <td style="padding: 4px 6px; border: 1px solid #ddd; text-align: right; font-size: 9px; color: #999;">R$ 0,00</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>`;
 
     return `
       <!DOCTYPE html>
@@ -549,12 +691,20 @@ export default function FinanceiroScreen({ navigation }) {
       <head>
         <meta charset="UTF-8">
         <style>
+          @page { margin: 14mm 10mm; }
           body {
             font-family: Arial, sans-serif;
-            padding: 15px;
+            padding: 0;
             color: #333;
             font-size: 11px;
           }
+          /* Integridade em várias páginas: linha nunca parte no meio, cabeçalho
+             repete em cada página, sem cortes/linhas pretas na quebra. */
+          table { page-break-inside: auto; }
+          thead { display: table-header-group; }
+          tfoot { display: table-footer-group; }
+          tr { page-break-inside: avoid; page-break-after: auto; }
+          .total-row { page-break-inside: avoid; }
           .header {
             text-align: center;
             margin-bottom: 15px;
@@ -631,16 +781,14 @@ export default function FinanceiroScreen({ navigation }) {
           ${estudio.endereco ? `<div style="font-size: 12px; color: #666;">${estudio.endereco}</div>` : ''}
         </div>
 
-        <h3 style="text-align: center; color: #333; margin: 10px 0; font-size: 14px;">Relatorio de Aulas - ${periodo.mes_nome} ${periodo.ano}</h3>
+        <h3 style="text-align: center; color: #333; margin: 10px 0; font-size: 14px;">Relatório de Aulas - ${esc(periodo.mes_nome)} ${periodo.ano}</h3>
+
+        <div style="text-align:center; margin-bottom: 10px;">${fotoHtml}<span style="font-size:15px;font-weight:bold;vertical-align:middle;">${esc(instrutora.nome)}</span></div>
 
         <div class="info-section">
           <div class="info-box">
-            <div class="info-label">Instrutora</div>
-            <div class="info-value">${instrutora.nome}</div>
-          </div>
-          <div class="info-box">
             <div class="info-label">Percentual</div>
-            <div class="info-value">${instrutora.percentual}%</div>
+            <div class="info-value">${instrutora.percentual ?? '-'}%</div>
           </div>
           <div class="info-box">
             <div class="info-label">Total Aulas</div>
@@ -648,33 +796,38 @@ export default function FinanceiroScreen({ navigation }) {
           </div>
           <div class="info-box">
             <div class="info-label">Total a Receber</div>
-            <div class="info-value" style="color: #8B5CF6;">R$ ${resumo.total_valor.toFixed(2)}</div>
+            <div class="info-value" style="color: #8B5CF6;">${fmt(resumo.total_valor)}</div>
           </div>
         </div>
 
         <table>
           <thead>
             <tr>
-              <th style="width: 10%;">Data</th>
-              <th style="width: 12%;">Horario</th>
-              <th style="width: 28%;">Aluno</th>
-              <th style="width: 20%;">Plano</th>
-              <th style="width: 10%;">Aula</th>
+              <th style="width: 9%;">Data</th>
+              <th style="width: 12%;">Horário</th>
+              <th style="width: 24%;">Aluno</th>
+              <th style="width: 17%;">Plano</th>
+              <th style="width: 11%;">Vlr Plano</th>
+              <th style="width: 10%;">Vlr Aula</th>
               <th style="width: 6%;">%</th>
-              <th style="width: 14%;">Valor</th>
+              <th style="width: 12%;">A Receber</th>
             </tr>
           </thead>
           <tbody>
             ${aulasRows}
             <tr class="total-row">
-              <td colspan="6" style="text-align: right;">TOTAL A RECEBER:</td>
-              <td style="text-align: right;">R$ ${resumo.total_valor.toFixed(2)}</td>
+              <td colspan="7" style="text-align: right;">TOTAL A RECEBER:</td>
+              <td style="text-align: right;">${fmt(resumo.total_valor)}</td>
             </tr>
           </tbody>
         </table>
 
+        <p style="font-size: 9px; color: #666; margin-top: 8px;">Cálculo por aula: <b>Vlr Aula × %</b> = A Receber. Reposições e substituições que você cobriu entram acima (você recebe por elas).</p>
+
+        ${cedidasHtml}
+
         <div class="footer">
-          Relatorio gerado em ${new Date().toLocaleDateString('pt-BR')} as ${new Date().toLocaleTimeString('pt-BR')}
+          Relatório gerado em ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')}
         </div>
       </body>
       </html>
@@ -724,18 +877,21 @@ export default function FinanceiroScreen({ navigation }) {
     texto += `================================\n`;
     texto += `Relatorio: ${periodo.mes_nome} ${periodo.ano}\n`;
     texto += `Instrutora: ${instrutora.nome}\n`;
-    texto += `Percentual: ${instrutora.percentual}%\n\n`;
+    texto += `Percentual aulas: ${instrutora.percentual}%\n`;
+    texto += `Percentual TotalPass: ${instrutora.percentual_totalpass ?? 0}%\n\n`;
     texto += `=== AULAS ===\n`;
 
     aulas.forEach((aula) => {
-      texto += `${aula.data} | ${aula.horario}\n`;
-      texto += `  Aluno: ${aula.aluno}\n`;
-      texto += `  Valor: R$ ${aula.valor_instrutora.toFixed(2)}\n\n`;
+      texto += `${aula.data} | ${(aula.horario_inicio || '').slice(0, 5)}-${(aula.horario_fim || '').slice(0, 5)}\n`;
+      texto += `  Aluno: ${aula.aluno_nome || aula.aluno || ''}\n`;
+      if (aula.status_label) texto += `  Status: ${aula.status_label}\n`;
+      if (aula.motivo_valor || aula.motivo) texto += `  Motivo: ${aula.motivo_valor || aula.motivo}\n`;
+      texto += `  Valor: R$ ${Number(aula.valor_instrutora || 0).toFixed(2)}\n\n`;
     });
 
     texto += `================================\n`;
     texto += `Total Aulas: ${resumo.total_aulas}\n`;
-    texto += `TOTAL A RECEBER: R$ ${resumo.total_valor.toFixed(2)}\n`;
+    texto += `TOTAL A RECEBER: R$ ${Number(resumo.total_valor || 0).toFixed(2)}\n`;
 
     try {
       await Share.share({
@@ -751,7 +907,9 @@ export default function FinanceiroScreen({ navigation }) {
   // FORMATAR VALORES
   // ==========================================
   const formatMoney = (value) => {
-    return `R$ ${(value || 0).toLocaleString('pt-BR', {
+    // Decimal do backend vem como STRING no JSON — Number() antes de formatar,
+    // senão `+` concatena ("75.00"+"50.01" = "75.0050.01") e toLocaleString não trata.
+    return `R$ ${(Number(value) || 0).toLocaleString('pt-BR', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
@@ -849,16 +1007,40 @@ export default function FinanceiroScreen({ navigation }) {
     </View>
   );
 
+  // Resumo do período ativo. No ANUAL, soma o gráfico mensal (sempre presente) pros
+  // valores em dinheiro — funciona mesmo sem `resumo_ano` — e usa `resumo_ano` pras
+  // contagens (total de aulas / média). No mensal, usa `resumo_mes` direto.
+  const getResumoAtivo = () => {
+    if (tipoPeriodo !== 'anual') return dashboardData?.resumo_mes || {};
+    const ra = dashboardData?.resumo_ano || {};
+    const mensal = dashboardData?.graficos?.mensal || [];
+    const entradas = mensal.reduce((s, m) => s + (Number(m.valor_entradas) || 0), 0);
+    const instrutoras = mensal.reduce((s, m) => s + (Number(m.valor_instrutora) || 0), 0);
+    // Contagem de aulas do ano: soma o gráfico mensal (fonte confiável); cai no
+    // resumo_ano se o mensal não trouxer contagem (compat).
+    const aulasMensal = mensal.reduce((s, m) => s + (Number(m.aulas) || 0), 0);
+    const aulasDadas = aulasMensal || Number(ra.aulas_dadas) || Number(ra.total_aulas) || 0;
+    const totalAulas = aulasMensal || Number(ra.total_aulas) || 0;
+    return {
+      total_aulas: totalAulas,
+      total_matriculas: dashboardData?.resumo_mes?.total_matriculas || 0,
+      valor_entradas: entradas,
+      valor_instrutoras: instrutoras,
+      lucro_estudio: entradas - instrutoras,
+      valor_aulas_dadas: entradas,
+      media_por_aula: aulasDadas > 0 ? entradas / aulasDadas : 0,
+    };
+  };
+
   // ==========================================
   // RENDER RESUMO CARDS
   // ==========================================
   const renderResumoCards = () => {
     if (!dashboardData) return null;
 
-    // Usar dados do mes ou ano dependendo do filtro
-    const resumo = tipoPeriodo === 'anual' ? dashboardData.resumo_ano : dashboardData.resumo_mes;
-    const totalAulas = resumo.total_aulas || 0;
-    const valorAulasDadas = resumo.valor_aulas_dadas || resumo.valor_entradas || 0;
+    const resumo = getResumoAtivo();
+    const totalAulas = Number(resumo.total_aulas) || 0;
+    const valorAulasDadas = Number(resumo.valor_aulas_dadas ?? resumo.valor_entradas) || 0;
 
     // Calcular media por aula
     const mediaValorAula = totalAulas > 0 ? valorAulasDadas / totalAulas : 0;
@@ -1002,20 +1184,29 @@ export default function FinanceiroScreen({ navigation }) {
   // RENDER GRAFICO DONUT
   // ==========================================
   const renderDonutSection = () => {
-    if (!dashboardData?.graficos?.pizza) return null;
+    if (!dashboardData) return null;
 
-    const total =
-      (dashboardData.resumo_mes.lucro_estudio || 0) +
-      (dashboardData.resumo_mes.valor_instrutoras || 0);
+    const r = getResumoAtivo();
+    // No anual, monta a pizza a partir dos valores do ano; no mensal usa a do backend.
+    const pizza =
+      tipoPeriodo === 'anual'
+        ? [
+            { nome: 'Lucro Estúdio', valor: Number(r.lucro_estudio) || 0, cor: '#34c759' },
+            { nome: 'Instrutoras', valor: Number(r.valor_instrutoras) || 0, cor: '#8b3dff' },
+          ]
+        : dashboardData?.graficos?.pizza;
+    if (!pizza) return null;
+
+    const total = (Number(r.lucro_estudio) || 0) + (Number(r.valor_instrutoras) || 0);
 
     return (
       <View style={[styles.section, { backgroundColor: theme.card }]}>
         <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          Distribuicao de Receita
+          {tipoPeriodo === 'anual' ? 'Distribuição de Receita (ano)' : 'Distribuicao de Receita'}
         </Text>
 
         <DonutChart
-          data={dashboardData.graficos.pizza}
+          data={pizza}
           size={180}
           centerText="Total"
           centerValue={formatMoney(total)}
@@ -1074,7 +1265,7 @@ export default function FinanceiroScreen({ navigation }) {
 
         {dashboardData.instrutoras.map((inst, index) => (
           <TouchableOpacity
-            key={inst.id}
+            key={`${inst.id ?? 'i'}-${index}`}
             style={[
               styles.instrutoraItem,
               { borderBottomColor: theme.border },
@@ -1083,31 +1274,32 @@ export default function FinanceiroScreen({ navigation }) {
             onPress={() => {
               setSelectedInstrutoraDetail(inst);
               setNovoPercentual(inst.percentual?.toString() || '');
+              setNovoPercentualTotalpass(inst.percentual_totalpass?.toString() || '0');
               setShowInstrutoraModal(true);
             }}
           >
             <View style={styles.instrutoraInfo}>
               {inst.foto_url ? (
-                <Image source={{ uri: inst.foto_url }} style={styles.instrutoraFoto} />
+                <Image source={{ uri: resolveFotoUrl(inst.foto_url) }} style={styles.instrutoraFoto} />
               ) : (
                 <View style={[styles.instrutoraFotoPlaceholder, { backgroundColor: theme.primary }]}>
                   <Text style={styles.instrutoraIniciais}>
-                    {inst.nome?.[0] || 'I'}
+                    {(inst.nome || inst.instrutora_nome)?.[0] || 'I'}
                   </Text>
                 </View>
               )}
               <View style={styles.instrutoraTexts}>
                 <Text style={[styles.instrutoraNome, { color: theme.text }]}>
-                  {inst.nome}
+                  {inst.nome || inst.instrutora_nome || 'Instrutora'}
                 </Text>
                 <Text style={[styles.instrutoraAulas, { color: theme.textSecondary }]}>
-                  {inst.total_aulas} aulas | {inst.percentual || 0}%
+                  {inst.total_aulas ?? inst.total_aulas_pagas ?? 0} aulas | {inst.percentual || 0}% regular{totalpassAtivo ? ` | ${inst.percentual_totalpass || 0}% TotalPass` : ''}
                 </Text>
               </View>
             </View>
             <View style={styles.instrutoraValor}>
               <Text style={[styles.instrutoraValorText, { color: STATUS_COLORS.finalizada }]}>
-                {formatMoney(inst.valor_a_receber)}
+                {formatMoney(inst.valor_a_receber ?? inst.valor_total)}
               </Text>
               <View style={styles.instrutoraActions}>
                 <TouchableOpacity
@@ -1115,6 +1307,7 @@ export default function FinanceiroScreen({ navigation }) {
                   onPress={() => {
                     setSelectedInstrutoraDetail(inst);
                     setNovoPercentual(inst.percentual?.toString() || '');
+                    setNovoPercentualTotalpass(inst.percentual_totalpass?.toString() || '0');
                     setShowPercentualModal(true);
                   }}
                 >
@@ -1204,7 +1397,7 @@ export default function FinanceiroScreen({ navigation }) {
       onRequestClose={() => setShowFiltroModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Filtrar Periodo
@@ -1298,8 +1491,11 @@ export default function FinanceiroScreen({ navigation }) {
       transparent={true}
       onRequestClose={() => setShowPercentualModal(false)}
     >
-      <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+      <KeyboardAvoidingView
+        style={styles.modalOverlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Definir Percentual
@@ -1331,9 +1527,29 @@ export default function FinanceiroScreen({ navigation }) {
                 placeholderTextColor={theme.textSecondary}
               />
 
+              {totalpassAtivo ? (
+                <>
+                  <Text style={[styles.modalLabel, { color: theme.textSecondary, marginTop: 14 }]}>
+                    Percentual sobre o repasse TotalPass (%)
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.percentualInput,
+                      { backgroundColor: theme.background, color: theme.text, borderColor: theme.border },
+                    ]}
+                    value={novoPercentualTotalpass}
+                    onChangeText={setNovoPercentualTotalpass}
+                    keyboardType="decimal-pad"
+                    placeholder="Ex: 30"
+                    placeholderTextColor={theme.textSecondary}
+                  />
+                </>
+              ) : null}
+
               <Text style={[styles.percentualInfo, { color: theme.textSecondary }]}>
                 Valor base = Valor do plano / Quantidade de aulas do plano.{'\n'}
                 A instrutora recebe {novoPercentual || '0'}% desse valor base por cada aula dada.
+                {totalpassAtivo ? `\nNo TotalPass, recebe ${novoPercentualTotalpass || '0'}% do valor do repasse do check-in.` : ''}
               </Text>
 
               <TouchableOpacity
@@ -1353,7 +1569,7 @@ export default function FinanceiroScreen({ navigation }) {
             </>
           )}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 
@@ -1368,7 +1584,7 @@ export default function FinanceiroScreen({ navigation }) {
       onRequestClose={() => setShowInstrutoraModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Detalhes da Instrutora
@@ -1470,7 +1686,7 @@ export default function FinanceiroScreen({ navigation }) {
       onRequestClose={() => setShowRelatorioModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContentFull, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContentFull, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Relatorio Mensal
@@ -1580,13 +1796,40 @@ export default function FinanceiroScreen({ navigation }) {
                       {aula.data}
                     </Text>
                     <Text style={[styles.tabelaCell, { flex: 2, color: theme.textSecondary }]}>
-                      {aula.horario}
+                      {(aula.horario_inicio || '').slice(0, 5)}-{(aula.horario_fim || '').slice(0, 5)}
                     </Text>
-                    <Text style={[styles.tabelaCell, { flex: 3, color: theme.text }]} numberOfLines={1}>
-                      {aula.aluno}
-                    </Text>
+                    <View style={{ flex: 3 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={{ color: theme.text, flexShrink: 1 }} numberOfLines={1}>
+                          {aula.aluno_nome || aula.aluno || ''}
+                        </Text>
+                        {(aula.eh_substituicao || aula.reposicao) && (
+                          <Text style={{
+                            fontSize: 9, fontWeight: 'bold', marginLeft: 4,
+                            color: aula.reposicao ? '#1f9d3a' : '#c26a00',
+                            backgroundColor: aula.reposicao ? '#e8fbe8' : '#fff2e0',
+                            paddingHorizontal: 3, borderRadius: 3,
+                          }}>
+                            {aula.reposicao ? 'REP' : 'SUB'}
+                          </Text>
+                        )}
+                      </View>
+                      {aula.status_label ? (
+                        <Text style={{
+                          fontSize: 9, fontWeight: '700', marginTop: 1,
+                          color: /falta|ausência|ausencia/i.test(aula.status || '') ? '#c62828' : theme.textSecondary,
+                        }}>
+                          {aula.status_label}
+                        </Text>
+                      ) : null}
+                      {(aula.motivo_valor || aula.motivo) ? (
+                        <Text style={{ fontSize: 8, color: theme.textSecondary, marginTop: 1 }}>
+                          {aula.motivo_valor || aula.motivo}
+                        </Text>
+                      ) : null}
+                    </View>
                     <Text style={[styles.tabelaCell, { flex: 1.5, color: STATUS_COLORS.finalizada, fontWeight: 'bold' }]}>
-                      R$ {aula.valor_instrutora?.toFixed(2)}
+                      R$ {Number(aula.valor_instrutora || 0).toFixed(2)}
                     </Text>
                   </View>
                 ))}
@@ -1595,10 +1838,59 @@ export default function FinanceiroScreen({ navigation }) {
                 <View style={[styles.tabelaTotal, { backgroundColor: theme.primary }]}>
                   <Text style={[styles.tabelaTotalLabel, { flex: 6.5 }]}>TOTAL:</Text>
                   <Text style={[styles.tabelaTotalValue, { flex: 1.5 }]}>
-                    R$ {relatorioData.resumo?.total_valor?.toFixed(2)}
+                    R$ {Number(relatorioData.resumo?.total_valor || 0).toFixed(2)}
                   </Text>
                 </View>
               </View>
+
+              {/* Aulas Cedidas (a instrutora foi substituída) */}
+              {relatorioData.aulas_cedidas?.length > 0 && (
+                <View style={[styles.relatorioSection, { backgroundColor: theme.background, marginTop: 12 }]}>
+                  <Text style={[styles.relatorioSectionTitle, { color: '#c26a00' }]}>
+                    ⚠️ Aulas Cedidas (cobertas por outra instrutora)
+                  </Text>
+                  <Text style={[styles.relatorioText, { color: theme.textSecondary, fontSize: 12, marginBottom: 8 }]}>
+                    Estas aulas foram dadas por outra instrutora — o valor foi pago a ela, então entram zeradas aqui.
+                  </Text>
+
+                  <View style={[styles.tabelaHeader, { backgroundColor: '#c26a00' }]}>
+                    <Text style={[styles.tabelaHeaderText, { flex: 2 }]}>Data</Text>
+                    <Text style={[styles.tabelaHeaderText, { flex: 2 }]}>Horario</Text>
+                    <Text style={[styles.tabelaHeaderText, { flex: 3 }]}>Aluno</Text>
+                    <Text style={[styles.tabelaHeaderText, { flex: 2.5 }]}>Cobriu</Text>
+                    <Text style={[styles.tabelaHeaderText, { flex: 1.5 }]}>Seu valor</Text>
+                  </View>
+
+                  {relatorioData.aulas_cedidas.map((cedida, index) => (
+                    <View
+                      key={index}
+                      style={[
+                        styles.tabelaRow,
+                        {
+                          backgroundColor: index % 2 === 0 ? '#fff8f0' : theme.background,
+                          borderBottomColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.tabelaCell, { flex: 2, color: theme.text }]}>
+                        {cedida.data}
+                      </Text>
+                      <Text style={[styles.tabelaCell, { flex: 2, color: theme.textSecondary }]}>
+                        {(cedida.horario_inicio || '').slice(0, 5)}
+                      </Text>
+                      <Text style={[styles.tabelaCell, { flex: 3, color: theme.text }]} numberOfLines={1}>
+                        {cedida.aluno_nome}
+                      </Text>
+                      <Text style={[styles.tabelaCell, { flex: 2.5, color: theme.textSecondary }]} numberOfLines={1}>
+                        {cedida.cobriu}
+                      </Text>
+                      <Text style={[styles.tabelaCell, { flex: 1.5, color: '#999', fontStyle: 'italic' }]}>
+                        R$ 0,00
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
 
               {/* Botoes de Compartilhamento */}
               <View style={styles.compartilharButtonsContainer}>
@@ -1650,6 +1942,7 @@ export default function FinanceiroScreen({ navigation }) {
   // ==========================================
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
       {renderHeader()}
 
@@ -1718,7 +2011,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -1943,7 +2236,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 4,
-    elevation: 3,
+    elevation: 0,
   },
 
   donutCenterLabel: {
@@ -2049,6 +2342,39 @@ const styles = StyleSheet.create({
   barGroupItem: {
     alignItems: 'center',
     marginHorizontal: 4,
+  },
+
+  barMonthTop: {
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+
+  chartArrow: {
+    position: 'absolute',
+    top: '50%',
+    marginTop: -16,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 5,
+    elevation: 0,
+  },
+
+  chartArrowLeft: { left: 0 },
+  chartArrowRight: { right: 0 },
+
+  chartArrowText: {
+    fontSize: 22,
+    fontWeight: '800',
+    lineHeight: 24,
+    marginTop: -2,
   },
 
   barValuesRow: {

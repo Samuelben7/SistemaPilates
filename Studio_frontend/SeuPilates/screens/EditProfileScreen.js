@@ -16,7 +16,8 @@ import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '../contexts/ThemeContext';
-import { patchResource } from '../services/apiService';
+import { patchResource, uploadUserPhoto } from '../services/apiService';
+import AuroraLayer from '../components/glass/AuroraLayer';
 import { API_ENDPOINTS } from '../config/api';
 
 export default function EditProfileScreen({ navigation }) {
@@ -173,58 +174,44 @@ export default function EditProfileScreen({ navigation }) {
 
     try {
       // Definir o endpoint baseado no tipo de usuário
-      let endpoint = '';
-      if (userTipo === 'instrutor' || userTipo === 'instrutora') {
-        endpoint = API_ENDPOINTS.INSTRUTORAS.DETAIL(userId);
-      } else if (userTipo === 'aluno') {
-        endpoint = API_ENDPOINTS.ALUNOS.DETAIL(userId);
-      } else if (userTipo === 'estudio') {
-        endpoint = API_ENDPOINTS.ESTUDIOS.DETAIL(userId);
-      } else {
-        Alert.alert('Erro', 'Tipo de usuário inválido');
-        setLoading(false);
-        return;
-      }
+      // Perfil = campos do usuário → sempre /usuarios/{id} (JSON, não multipart).
+      const endpoint = API_ENDPOINTS.USUARIOS.DETAIL(userId);
 
-      const formData = new FormData();
-      formData.append('first_name', firstName.trim());
-      formData.append('last_name', lastName.trim());
-      formData.append('email', email.toLowerCase().trim());
-
-      if (cpfCnpj) formData.append('cpf_cnpj', cpfCnpj.replace(/\D/g, ''));
-
-      // Formatar data de nascimento corretamente
-      let dataFormatada = '';
+      const payload = {
+        first_name: firstName.trim(),
+        last_name: lastName.trim(),
+        email: email.toLowerCase().trim(),
+      };
+      if (cpfCnpj) payload.cpf_cnpj = cpfCnpj.replace(/\D/g, '');
       if (dataNascimento) {
         const [dia, mes, ano] = dataNascimento.split('/');
         if (dia && mes && ano && ano.length === 4) {
-          dataFormatada = `${ano}-${mes}-${dia}`;
-          formData.append('data_nascimento', dataFormatada);
+          payload.data_nascimento = `${ano}-${mes}-${dia}`;
         }
       }
+      if (cep) payload.cep = cep.replace(/\D/g, '');
+      if (estado) payload.estado = estado.toUpperCase();
+      if (bairro) payload.bairro = bairro.trim();
+      if (numero) payload.numero = numero.trim();
+      if (complemento) payload.complemento = complemento.trim();
 
-      if (cep) formData.append('cep', cep.replace(/\D/g, ''));
-      if (estado) formData.append('estado', estado.toUpperCase());
-      if (bairro) formData.append('bairro', bairro.trim());
-      if (numero) formData.append('numero', numero.trim());
-      if (complemento) formData.append('complemento', complemento.trim());
-
-      // Adicionar foto se selecionada
-      if (fotoPerfil) {
-        const uriParts = fotoPerfil.uri.split('.');
-        const fileType = uriParts[uriParts.length - 1];
-
-        formData.append('foto_perfil', {
-          uri: Platform.OS === 'ios' ? fotoPerfil.uri.replace('file://', '') : fotoPerfil.uri,
-          name: `perfil.${fileType}`,
-          type: `image/${fileType}`,
-        });
-      }
-
-      const result = await patchResource(endpoint, formData, true); // true = isFormData
+      const result = await patchResource(endpoint, payload); // JSON
 
       if (result.success) {
         const data = result.data;
+
+        // Upload da foto (multipart) se o usuário escolheu uma nova da galeria.
+        let fotoUrlFinal = data.foto_perfil_url || data.foto_perfil || '';
+        if (fotoPerfil?.uri && fotoPerfil.uri.startsWith('file')) {
+          const up = await uploadUserPhoto(userId, fotoPerfil.uri);
+          if (up.success) {
+            fotoUrlFinal = up.data.foto_perfil_url || up.data.foto_perfil || fotoUrlFinal;
+          } else {
+            console.log('⚠️ Falha no upload da foto:', up.error);
+          }
+        }
+        const fotoParaSalvar = fotoUrlFinal || fotoPerfilUrl || '';
+
         // Atualizar AsyncStorage
         await AsyncStorage.multiSet([
           ['@userFirstName', firstName.trim()],
@@ -232,13 +219,14 @@ export default function EditProfileScreen({ navigation }) {
           ['@userName', `${firstName.trim()} ${lastName.trim()}`],
           ['@userEmail', email.toLowerCase().trim()],
           ['@userCpfCnpj', cpfCnpj.replace(/\D/g, '')],
-          ['@userDataNascimento', dataFormatada],
+          ['@userDataNascimento', payload.data_nascimento || ''],
           ['@userCep', cep.replace(/\D/g, '')],
           ['@userEstado', estado.toUpperCase()],
           ['@userBairro', bairro.trim()],
           ['@userNumero', numero.trim()],
           ['@userComplemento', complemento.trim()],
-          ['@userFotoPerfil', data.foto_perfil_url || data.foto_perfil || fotoPerfilUrl || ''],
+          ['@userFotoPerfil', fotoParaSalvar],
+          ['@userPhoto', fotoParaSalvar],
         ]);
         
         Alert.alert('Sucesso! 🎉', 'Perfil atualizado com sucesso', [
@@ -268,6 +256,7 @@ export default function EditProfileScreen({ navigation }) {
       style={[styles.container, { backgroundColor: theme.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}
@@ -497,7 +486,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -534,7 +523,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 4,
-    elevation: 3,
+    elevation: 0,
   },
 
   photoImage: {

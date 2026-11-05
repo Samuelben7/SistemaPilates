@@ -1,101 +1,73 @@
 /**
  * ==========================================
- * SERVIÇO DE API - FUNÇÕES HELPER
+ * SERVIÇO CENTRALIZADO DE API
  * ==========================================
  *
- * Centraliza todas as chamadas à API com funções reutilizáveis.
- * Gerencia tokens, headers, errors, etc.
+ * **Único ponto de entrada para chamadas HTTP no front.**
+ * Todas as telas devem importar daqui — nunca usar `fetch` direto.
+ *
+ * Vantagens:
+ * - 1 lugar para trocar IP/porta
+ * - 1 lugar para tratar erros
+ * - 1 lugar para trailing slash, token, headers
+ * - 1 lugar para mock em testes
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_BASE_URL, API_TIMEOUT, API_ENDPOINTS, buildURL } from '../config/api';
 
 // ==========================================
-// GERENCIAMENTO DE TOKEN
+// CONSTANTE GLOBAL: usa SEMPRE isto nos componentes
 // ==========================================
+export const API_URL = API_BASE_URL;
+
+// Origem sem o sufixo /api (para servir /media/...). Ex.: http://IP:8000
+export const MEDIA_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 
 /**
- * Salva o token de autenticação
+ * Resolve uma foto_perfil vinda da API para uma URL absoluta utilizável no <Image>.
+ * - já absoluta (http...) → usa como está
+ * - caminho relativo (/media/...) → prefixa a origem
+ * - vazio/nulo → ''
  */
-export const saveToken = async (token) => {
-  try {
-    await AsyncStorage.setItem('token', token);
-  } catch (error) {
-    console.error('Erro ao salvar token:', error);
-  }
+export const resolveFotoUrl = (foto) => {
+  if (!foto || typeof foto !== 'string') return '';
+  if (foto.startsWith('http')) return foto;
+  if (foto.startsWith('/')) return `${MEDIA_ORIGIN}${foto}`;
+  return `${MEDIA_ORIGIN}/${foto}`;
 };
 
 /**
- * Recupera o token de autenticação
+ * Faz upload da foto de perfil (multipart) para /usuarios/{id}/foto.
+ * Retorna { success, data: { foto_perfil, foto_perfil_url } }.
  */
-export const getToken = async () => {
-  try {
-    return await AsyncStorage.getItem('token');
-  } catch (error) {
-    console.error('Erro ao recuperar token:', error);
-    return null;
-  }
-};
-
-/**
- * Remove o token (logout)
- */
-export const removeToken = async () => {
-  try {
-    await AsyncStorage.removeItem('token');
-  } catch (error) {
-    console.error('Erro ao remover token:', error);
-  }
+export const uploadUserPhoto = (userId, uri) => {
+  const name = (uri.split('/').pop() || 'foto.jpg').split('?')[0];
+  const ext = (name.split('.').pop() || 'jpg').toLowerCase();
+  const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+  const form = new FormData();
+  form.append('foto', { uri, name, type });
+  return createResource(`/usuarios/${userId}/foto/`, form, true);
 };
 
 // ==========================================
-// FUNÇÕES DE REQUISIÇÃO HTTP
+// TRATAMENTO DE ERRO PADRONIZADO
 // ==========================================
-
-/**
- * Headers padrão para requisições
- */
-const getDefaultHeaders = (includeAuth = true) => {
-  const headers = {
-    'Content-Type': 'application/json',
-  };
-
-  return headers;
-};
-
-/**
- * Headers com autenticação
- */
-const getAuthHeaders = async () => {
-  const token = await getToken();
-  return {
-    'Content-Type': 'application/json',
-    ...(token && { 'Authorization': `Bearer ${token}` }),
-  };
-};
-
-/**
- * Tratamento de erros da API
- */
-const handleAPIError = (error, response) => {
+function handleAPIError(error, response) {
   if (!response) {
     return {
       success: false,
       error: 'Erro de conexão. Verifique sua internet.',
-      details: error.message,
+      details: error?.message || String(error),
     };
   }
 
   let errorMessage = 'Erro desconhecido';
-
   try {
-    if (typeof error === 'string') {
-      errorMessage = error;
-    } else if (error.message) {
-      errorMessage = error.message;
-    } else if (error.detail) {
-      errorMessage = error.detail;
-    }
+    if (typeof error === 'string') errorMessage = error;
+    else if (error?.error) errorMessage = error.error; // backend Rust: {"error": "..."}
+    else if (error?.detail) errorMessage = error.detail;
+    else if (error?.message) errorMessage = error.message;
   } catch (e) {
     errorMessage = 'Erro ao processar resposta';
   }
@@ -106,354 +78,375 @@ const handleAPIError = (error, response) => {
     statusCode: response?.status,
     details: error,
   };
-};
+}
 
 // ==========================================
-// MÉTODOS HTTP
+// HELPERS DE REQUEST
 // ==========================================
+async function getDefaultHeaders(includeAuth = true) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (includeAuth) {
+    const token = await AsyncStorage.getItem('@accessToken');
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
 
-/**
- * Requisição GET
- */
-export const apiGet = async (endpoint, options = {}) => {
-  const { requiresAuth = true, params = null } = options;
+// Refresh de token compartilhado (evita várias chamadas simultâneas ao /refresh).
+let refreshingPromise = null;
+async function tentarRefresh() {
+  if (refreshingPromise) return refreshingPromise;
+  refreshingPromise = (async () => {
+    try {
+      const refresh = await AsyncStorage.getItem('@refreshToken');
+      if (!refresh) return false;
+      const resp = await fetch(buildURL(API_ENDPOINTS.AUTH.REFRESH), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh }),
+      });
+      if (!resp.ok) return false;
+      const data = await resp.json().catch(() => ({}));
+      if (data.access) {
+        await AsyncStorage.setItem('@accessToken', data.access);
+        if (data.refresh) await AsyncStorage.setItem('@refreshToken', data.refresh);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  })();
+  const ok = await refreshingPromise;
+  refreshingPromise = null;
+  return ok;
+}
+
+const isAuthPath = (p) => /\/(login|refresh|register|forgot-password|reset-password)\/?$/.test(p);
+const temAuthHeader = (init) =>
+  !!(init.headers && (init.headers.Authorization || init.headers.authorization));
+
+async function request(path, init = {}, allowRefresh = true) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT);
 
   try {
-    let url = buildURL(endpoint);
-
-    // Adicionar query params se houver
-    if (params) {
-      const queryString = new URLSearchParams(params).toString();
-      url = `${url}?${queryString}`;
-    }
-
-    const headers = requiresAuth ? await getAuthHeaders() : getDefaultHeaders(false);
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT);
-
+    const url = buildURL(path);
     const response = await fetch(url, {
-      method: 'GET',
-      headers,
+      ...init,
       signal: controller.signal,
     });
-
     clearTimeout(timeoutId);
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      return handleAPIError(data, response);
+    // Token de acesso expirou (15min) → tenta 1x renovar com o refresh e repetir.
+    if (response.status === 401 && allowRefresh && temAuthHeader(init) && !isAuthPath(path)) {
+      const renovou = await tentarRefresh();
+      if (renovou) {
+        const novoToken = await AsyncStorage.getItem('@accessToken');
+        const novoInit = {
+          ...init,
+          headers: { ...(init.headers || {}), Authorization: `Bearer ${novoToken}` },
+        };
+        return request(path, novoInit, false);
+      }
     }
 
-    return {
-      success: true,
-      data,
-      statusCode: response.status,
-    };
-  } catch (error) {
-    return handleAPIError(error, null);
-  }
-};
-
-/**
- * Requisição POST
- */
-export const apiPost = async (endpoint, body, options = {}) => {
-  const { requiresAuth = true, isFormData = false } = options;
-
-  try {
-    const url = buildURL(endpoint);
-
-    let headers;
-    let bodyData;
-
-    if (isFormData) {
-      // Para FormData (upload de arquivos)
-      headers = requiresAuth
-        ? { 'Authorization': `Bearer ${await getToken()}` }
-        : {};
-      bodyData = body; // FormData já está pronto
+    let data;
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      data = await response.json().catch(() => ({}));
     } else {
-      // Para JSON
-      headers = requiresAuth ? await getAuthHeaders() : getDefaultHeaders(false);
-      bodyData = JSON.stringify(body);
+      data = { raw: await response.text() };
     }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT);
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: bodyData,
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    const data = await response.json();
 
     if (!response.ok) {
       return handleAPIError(data, response);
     }
 
-    return {
-      success: true,
-      data,
-      statusCode: response.status,
-    };
+    return { success: true, data, statusCode: response.status };
   } catch (error) {
-    return handleAPIError(error, null);
-  }
-};
-
-/**
- * Requisição PUT
- */
-export const apiPut = async (endpoint, body, options = {}) => {
-  const { requiresAuth = true, isFormData = false } = options;
-
-  try {
-    const url = buildURL(endpoint);
-
-    let headers;
-    let bodyData;
-
-    if (isFormData) {
-      headers = requiresAuth
-        ? { 'Authorization': `Bearer ${await getToken()}` }
-        : {};
-      bodyData = body;
-    } else {
-      headers = requiresAuth ? await getAuthHeaders() : getDefaultHeaders(false);
-      bodyData = JSON.stringify(body);
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT);
-
-    const response = await fetch(url, {
-      method: 'PUT',
-      headers,
-      body: bodyData,
-      signal: controller.signal,
-    });
-
     clearTimeout(timeoutId);
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      return handleAPIError(data, response);
-    }
-
-    return {
-      success: true,
-      data,
-      statusCode: response.status,
-    };
-  } catch (error) {
     return handleAPIError(error, null);
   }
-};
-
-/**
- * Requisição PATCH
- */
-export const apiPatch = async (endpoint, body, options = {}) => {
-  const { requiresAuth = true, isFormData = false } = options;
-
-  try {
-    const url = buildURL(endpoint);
-
-    let headers;
-    let bodyData;
-
-    if (isFormData) {
-      headers = requiresAuth
-        ? { 'Authorization': `Bearer ${await getToken()}` }
-        : {};
-      bodyData = body;
-    } else {
-      headers = requiresAuth ? await getAuthHeaders() : getDefaultHeaders(false);
-      bodyData = JSON.stringify(body);
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT);
-
-    const response = await fetch(url, {
-      method: 'PATCH',
-      headers,
-      body: bodyData,
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      return handleAPIError(data, response);
-    }
-
-    return {
-      success: true,
-      data,
-      statusCode: response.status,
-    };
-  } catch (error) {
-    return handleAPIError(error, null);
-  }
-};
-
-/**
- * Requisição DELETE
- */
-export const apiDelete = async (endpoint, options = {}) => {
-  const { requiresAuth = true } = options;
-
-  try {
-    const url = buildURL(endpoint);
-    const headers = requiresAuth ? await getAuthHeaders() : getDefaultHeaders(false);
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT);
-
-    const response = await fetch(url, {
-      method: 'DELETE',
-      headers,
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    // DELETE pode retornar 204 No Content
-    if (response.status === 204) {
-      return {
-        success: true,
-        data: null,
-        statusCode: response.status,
-      };
-    }
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      return handleAPIError(data, response);
-    }
-
-    return {
-      success: true,
-      data,
-      statusCode: response.status,
-    };
-  } catch (error) {
-    return handleAPIError(error, null);
-  }
-};
+}
 
 // ==========================================
-// AÇÕES ESPECÍFICAS DA API
+// AUTH
 // ==========================================
+export const login = (email, password) =>
+  request(API_ENDPOINTS.AUTH.LOGIN, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
 
-/**
- * Login
- */
-export const login = async (email, password) => {
-  const result = await apiPost(API_ENDPOINTS.AUTH.LOGIN, { email, password }, { requiresAuth: false });
+export const register = (userData) =>
+  request(API_ENDPOINTS.AUTH.REGISTER, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(userData),
+  });
 
-  if (result.success && result.data.access) {
-    await saveToken(result.data.access);
-  }
+export const logout = (refreshToken) =>
+  request(API_ENDPOINTS.AUTH.LOGOUT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh: refreshToken }),
+  });
 
-  return result;
-};
+export const refreshToken = (refreshToken) =>
+  request(API_ENDPOINTS.AUTH.REFRESH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh: refreshToken }),
+  });
 
-/**
- * Registro
- */
-export const register = async (userData) => {
-  return await apiPost(API_ENDPOINTS.AUTH.REGISTER, userData, { requiresAuth: false });
-};
+export const forgotPassword = (email) =>
+  request(API_ENDPOINTS.AUTH.FORGOT_PASSWORD, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
 
-/**
- * Logout
- */
-export const logout = async () => {
-  await removeToken();
-  // Opcional: Chamar endpoint de logout do backend
-  // await apiPost(API_ENDPOINTS.AUTH.LOGOUT, {});
-};
+export const resetPassword = (email, code, newPassword) =>
+  request(API_ENDPOINTS.AUTH.RESET_PASSWORD, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, code, new_password: newPassword }),
+  });
 
-/**
- * Listar recursos (GET)
- */
-export const fetchList = async (endpoint, params = null) => {
-  return await apiGet(endpoint, { params });
-};
-
-/**
- * Buscar recurso específico (GET)
- */
-export const fetchDetail = async (endpoint) => {
-  return await apiGet(endpoint);
-};
-
-/**
- * Criar recurso (POST)
- */
-export const createResource = async (endpoint, data, isFormData = false) => {
-  return await apiPost(endpoint, data, { isFormData });
-};
-
-/**
- * Atualizar recurso (PUT)
- */
-export const updateResource = async (endpoint, data, isFormData = false) => {
-  return await apiPut(endpoint, data, { isFormData });
-};
-
-/**
- * Atualizar parcialmente (PATCH)
- */
-export const patchResource = async (endpoint, data, isFormData = false) => {
-  return await apiPatch(endpoint, data, { isFormData });
-};
-
-/**
- * Deletar recurso (DELETE)
- */
-export const deleteResource = async (endpoint) => {
-  return await apiDelete(endpoint);
-};
+export const changePassword = async (userId, oldPassword, newPassword) =>
+  request(API_ENDPOINTS.AUTH.CHANGE_PASSWORD, {
+    method: 'POST',
+    headers: await getDefaultHeaders(true),
+    body: JSON.stringify({
+      user_id: userId,
+      old_password: oldPassword,
+      new_password: newPassword,
+    }),
+  });
 
 // ==========================================
-// EXPORT DEFAULT (para compatibilidade)
+// CRUD GENÉRICO
 // ==========================================
+async function crud(ep, method, body) {
+  const init = {
+    method,
+    headers: await getDefaultHeaders(true), // sempre inclui o token (inclusive DELETE)
+  };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  return request(ep, init);
+}
 
-export default {
-  // Token
-  saveToken,
-  getToken,
-  removeToken,
+export const list = (ep, params = null) => {
+  const url = params ? `${ep}?${new URLSearchParams(params)}` : ep;
+  return crud(url, 'GET');
+};
 
-  // HTTP Methods
-  get: apiGet,
-  post: apiPost,
-  put: apiPut,
-  patch: apiPatch,
-  delete: apiDelete,
+export const detail = (ep) => crud(ep, 'GET');
+export const create = (ep, data) => crud(ep, 'POST', data);
+export const update = (ep, data) => crud(ep, 'PATCH', data);
+export const replace = (ep, data) => crud(ep, 'PUT', data);
+export const remove = (ep) => crud(ep, 'DELETE');
 
-  // Actions
+// ==========================================
+// ALIASES LEGADOS (para compatibilidade com código antigo)
+// ==========================================
+// Envio multipart (FormData) — NÃO seta Content-Type (o fetch define o boundary).
+async function crudForm(ep, method, formData) {
+  const headers = {};
+  const token = await AsyncStorage.getItem('@accessToken');
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  return request(ep, { method, headers, body: formData });
+}
+
+export const fetchList = (ep, params = null) => list(ep, params);
+export const fetchDetail = (ep) => detail(ep);
+export const createResource = (ep, data, isFormData = false) =>
+  isFormData ? crudForm(ep, 'POST', data) : create(ep, data);
+export const updateResource = (ep, data, isFormData = false) =>
+  isFormData ? crudForm(ep, 'PATCH', data) : update(ep, data);
+export const patchResource = (ep, data, isFormData = false) =>
+  isFormData ? crudForm(ep, 'PATCH', data) : update(ep, data);
+export const putResource = (ep, data, isFormData = false) =>
+  isFormData ? crudForm(ep, 'PUT', data) : replace(ep, data);
+export const deleteResource = (ep) => remove(ep);
+
+// ==========================================
+// SHORTCUTS POR DOMÍNIO (API tipada)
+// ==========================================
+export const api = {
+  // === Auth ===
   login,
   register,
   logout,
-  fetchList,
-  fetchDetail,
-  createResource,
-  updateResource,
-  patchResource,
-  deleteResource,
+  refreshToken,
+  changePassword,
+
+  // === Estudios ===
+  estudios: {
+    list: (q) => list(API_ENDPOINTS.ESTUDIOS.BASE, q),
+    detail: (id) => detail(API_ENDPOINTS.ESTUDIOS.DETAIL(id)),
+    create: (data) => create(API_ENDPOINTS.ESTUDIOS.BASE, data),
+    update: (id, data) => update(API_ENDPOINTS.ESTUDIOS.DETAIL(id), data),
+    delete: (id) => remove(API_ENDPOINTS.ESTUDIOS.DETAIL(id)),
+  },
+
+  // === Usuarios (perfil) ===
+  usuarios: {
+    detail: (id) => detail(API_ENDPOINTS.USUARIOS.DETAIL(id)),
+    update: (id, data) => update(API_ENDPOINTS.USUARIOS.DETAIL(id), data),
+  },
+
+  // === Instrutoras ===
+  instrutoras: {
+    list: (q) => list(API_ENDPOINTS.INSTRUTORAS.BASE, q),
+    detail: (id) => detail(API_ENDPOINTS.INSTRUTORAS.DETAIL(id)),
+    agendaCompleta: (id) => detail(`/api/instrutoras/${id}/agenda_completa`),
+    alunos: (id) => detail(`/api/instrutoras/${id}/alunos`),
+    create: (data) => create(API_ENDPOINTS.INSTRUTORAS.BASE, data),
+    update: (id, data) => update(API_ENDPOINTS.INSTRUTORAS.DETAIL(id), data),
+    delete: (id) => remove(API_ENDPOINTS.INSTRUTORAS.DETAIL(id)),
+  },
+
+  // === Alunos ===
+  alunos: {
+    list: (q) => list(API_ENDPOINTS.ALUNOS.BASE, q),
+    detail: (id) => detail(API_ENDPOINTS.ALUNOS.DETAIL(id)),
+    horarios: (id) => detail(`/api/alunos/${id}/horarios`),
+    create: (data) => create(API_ENDPOINTS.ALUNOS.BASE, data),
+    update: (id, data) => update(API_ENDPOINTS.ALUNOS.DETAIL(id), data),
+    delete: (id) => remove(API_ENDPOINTS.ALUNOS.DETAIL(id)),
+  },
+
+  // === Dias ===
+  dias: {
+    list: () => list(API_ENDPOINTS.DIAS.BASE),
+    detail: (id) => detail(API_ENDPOINTS.DIAS.DETAIL(id)),
+    disponiveis: () => list('/api/dias_disponiveis'),
+    create: (data) => create(API_ENDPOINTS.DIAS.BASE, data),
+    delete: (id) => remove(API_ENDPOINTS.DIAS.DETAIL(id)),
+  },
+
+  // === Horários ===
+  horarios: {
+    list: () => list(API_ENDPOINTS.HORARIOS.BASE),
+    detail: (id) => detail(API_ENDPOINTS.HORARIOS.DETAIL(id)),
+    disponiveis: () => list('/api/horarios_disponiveis'),
+    vagas: (id) => detail(`/api/horarios/${id}/vagas`),
+    create: (data) => create(API_ENDPOINTS.HORARIOS.BASE, data),
+    delete: (id) => remove(API_ENDPOINTS.HORARIOS.DETAIL(id)),
+  },
+
+  // === Atribuições ===
+  atribuicoes: {
+    list: (q) => list('/api/atribuicoes_instrutoras', q),
+    detail: (id) => detail(`/api/atribuicoes_instrutoras/${id}`),
+    create: (data) => create('/api/atribuicoes_instrutoras', data),
+    delete: (id) => remove(`/api/atribuicoes_instrutoras/${id}`),
+  },
+
+  // === Matriculas (horário) ===
+  matriculas: {
+    list: (q) => list(API_ENDPOINTS.MATRICULAS.BASE, q),
+    porInstrutora: () => detail('/api/matriculas/por_instrutora'),
+    create: (data) => create(API_ENDPOINTS.MATRICULAS.BASE, data),
+    delete: (id) => remove(API_ENDPOINTS.MATRICULAS.DETAIL(id)),
+  },
+
+  // === Planos ===
+  planos: {
+    list: (q) => list(API_ENDPOINTS.PLANOS.BASE, q),
+    detail: (id) => detail(API_ENDPOINTS.PLANOS.DETAIL(id)),
+    estatisticas: (id) => detail(`/api/planos/${id}/estatisticas`),
+    create: (data) => create(API_ENDPOINTS.PLANOS.BASE, data),
+    update: (id, data) => update(API_ENDPOINTS.PLANOS.DETAIL(id), data),
+    delete: (id) => remove(API_ENDPOINTS.PLANOS.DETAIL(id)),
+  },
+
+  // === Contratos ===
+  contratos: {
+    list: () => list(API_ENDPOINTS.CONTRATOS.BASE),
+    detail: (id) => detail(API_ENDPOINTS.CONTRATOS.DETAIL(id)),
+    vigentes: () => list('/api/contratos_instrutoras/vigentes'),
+    create: (data) => create(API_ENDPOINTS.CONTRATOS.BASE, data),
+    update: (id, data) => update(API_ENDPOINTS.CONTRATOS.DETAIL(id), data),
+  },
+
+  // === Matriculas Plano ===
+  matriculasPlano: {
+    list: (q) => list(API_ENDPOINTS.MATRICULAS_PLANO.BASE, q),
+    detail: (id) => detail(API_ENDPOINTS.MATRICULAS_PLANO.DETAIL(id)),
+    ativas: (q) => list('/api/matriculas_plano/ativas', q),
+    renovar: (id, data) => create(`/api/matriculas_plano/${id}/renovar`, data),
+    create: (data) => create(API_ENDPOINTS.MATRICULAS_PLANO.BASE, data),
+    update: (id, data) => update(API_ENDPOINTS.MATRICULAS_PLANO.DETAIL(id), data),
+    delete: (id) => remove(API_ENDPOINTS.MATRICULAS_PLANO.DETAIL(id)),
+  },
+
+  // === Aulas Ministradas ===
+  aulas: {
+    list: (q) => list(API_ENDPOINTS.AULAS.BASE, q),
+    detail: (id) => detail(API_ENDPOINTS.AULAS.DETAIL(id)),
+    porMes: (mes, ano) => list('/api/aulas_ministradas/por_mes', { mes, ano }),
+    consultarStatus: (params) =>
+      list('/api/aulas_ministradas/consultar_status', params),
+    relatorio: (params) =>
+      list('/api/aulas_ministradas/relatorio_instrutora', params),
+    registrar: (data) =>
+      replace('/api/aulas_ministradas/registrar_aula', data),
+    atualizarStatus: (id, data) =>
+      replace(`/api/aulas_ministradas/${id}/atualizar_status`, data),
+    recalcular: (data) =>
+      replace('/api/aulas_ministradas/recalcular_valores', data),
+  },
+
+  // === Pagamentos ===
+  pagamentos: {
+    list: () => list(API_ENDPOINTS.PAGAMENTOS.BASE),
+    detail: (id) => detail(API_ENDPOINTS.PAGAMENTOS.DETAIL(id)),
+    calcular: (id) => replace(`/api/pagamentos_instrutoras/${id}/calcular`, {}),
+    marcarPago: (id, dataPagamento) =>
+      replace(`/api/pagamentos_instrutoras/${id}/marcar_como_pago`, {
+        data_pagamento: dataPagamento,
+      }),
+    gerarMes: (data) =>
+      replace('/api/pagamentos_instrutoras/gerar_mes', data),
+  },
+
+  // === Dashboard / Financeiro ===
+  financeiro: {
+    dashboard: (params) => list('/api/financeiro/dashboard', params),
+    instrutora: (id, params) =>
+      list(`/api/financeiro/instrutora/${id}`, params),
+    meuResumo: (params) => list('/api/financeiro/meu-resumo', params),
+    relatorio: (id, params) =>
+      list(`/api/financeiro/relatorio-mensal/${id}`, params),
+    meuRelatorio: (params) => list('/api/financeiro/meu-relatorio', params),
+  },
+
+  // === Home ===
+  aniversarios: () => list('/api/aniversarios'),
+  estatisticas: () => list('/api/estatisticas-atendimentos'),
+
+  // === Health ===
+  health: () => list('/api/health'),
 };
+
+// ==========================================
+// COMPATIBILIDADE — exports antigos (não usar)
+// ==========================================
+// (alguns arquivos ainda importam nomes antigos; mantemos como deprecated)
+export const apiGet = (path, options = {}) => {
+  if (options.params) {
+    return list(path.startsWith('/') ? path.slice(1) : path, options.params);
+  }
+  return detail(path.startsWith('/') ? path.slice(1) : path);
+};
+export const apiPost = (path, body) => create(path, body);
+export const apiDelete = (path) => remove(path);
+export const apiPatch = (path, body) => update(path, body);
+export const apiPut = (path, body) => replace(path, body);
+
+// Re-exporta config
+export { API_BASE_URL as BASE_URL };

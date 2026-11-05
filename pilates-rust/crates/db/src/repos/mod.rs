@@ -16,6 +16,7 @@ pub mod contrato_repo;
 pub mod matricula_plano_repo;
 pub mod aula_repo;
 pub mod pagamento_repo;
+pub mod evolucao_repo;
 
 pub use usuario_repo::*;
 pub use estudio_repo::*;
@@ -28,6 +29,7 @@ pub use contrato_repo::*;
 pub use matricula_plano_repo::*;
 pub use aula_repo::*;
 pub use pagamento_repo::*;
+pub use evolucao_repo::*;
 
 /// Trait genérico para repositórios.
 #[async_trait]

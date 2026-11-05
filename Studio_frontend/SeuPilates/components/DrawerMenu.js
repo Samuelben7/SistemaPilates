@@ -7,16 +7,18 @@ import {
   Animated,
   Dimensions,
   TouchableWithoutFeedback,
-  Image,
   Alert,
+  Linking,
   ScrollView,
   Platform,
   StatusBar,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
-
+import databaseService from '../services/database/DatabaseService';
+import Avatar from './Avatar';
 const { width } = Dimensions.get('window');
 const DRAWER_WIDTH = width * 0.78;
 
@@ -71,7 +73,7 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
       card: '#3a3a3c',
       text: '#ffffff',
       textSecondary: '#a8a8a8',
-      primary: '#00c853',
+      primary: '#8b3dff', // roxo "mova" (antes era verde legado)
       border: '#5a5a5c',
     },
     light: {
@@ -79,7 +81,7 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
       card: '#ffffff',
       text: '#1c1c1e',
       textSecondary: '#6c6c70',
-      primary: '#00c853',
+      primary: '#8b3dff',
       border: '#e5e5ea',
     },
   };
@@ -119,36 +121,68 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
     }
   }, [isVisible]);
 
-  // Menu items baseado no tipo de usuário
+  // Menu items baseado no tipo de usuário (RBAC)
   const getMenuItems = () => {
-    const baseItems = [
-      { id: 1, nome: 'Meu Perfil', icon: '👤', screen: 'EditProfileScreen' },
-      { id: 2, nome: 'Minha Agenda', icon: '📅', screen: 'AgendaInstrutoras' },
-    ];
+    const tipo = userData.tipo;
 
-    // Items específicos para estúdio/instrutora
-    if (userData.tipo === 'estudio' || userData.tipo === 'instrutora') {
-      baseItems.push(
-        { id: 3, nome: 'Alunos', icon: '👥', screen: 'ListarAlunosScreen' },
-        { id: 4, nome: 'Instrutoras', icon: '👩‍🏫', screen: 'ListarInstrutorasScreen' },
+    // 🎓 Aluno: painel próprio (contrato + aulas), perfil e ajuda. Sem gestão.
+    if (tipo === 'aluno') {
+      return [
+        { id: 1, nome: 'Meu Painel', icon: '🏠', screen: 'AlunoPainelScreen' },
+        { id: 2, nome: 'Meu Perfil', icon: '👤', screen: 'EditProfileScreen' },
+        { id: 8, nome: 'Ajuda / Suporte', icon: '❓', screen: '__SUPORTE__' },
+      ];
+    }
+
+    // 🎀 Instrutora: perfil + agenda.
+    // 🏢 Dona (estudio): só logo (perfil removido — não tem foto de perfil).
+    const items = tipo === 'instrutora'
+      ? [
+          { id: 1, nome: 'Meu Perfil', icon: '👤', screen: 'EditProfileScreen' },
+          { id: 2, nome: 'Minha Agenda', icon: '📅', screen: 'AgendaInstrutoras' },
+          { id: 11, nome: 'Meus Pagamentos', icon: '💵', screen: 'MeusPagamentosScreen' },
+        ]
+      : [
+          { id: 2, nome: 'Minha Agenda', icon: '📅', screen: 'AgendaInstrutoras' },
+        ];
+
+    // 👩‍🏫 Dona e instrutora enxergam Alunos, Instrutoras e Evoluções
+    items.push(
+      { id: 3, nome: 'Alunos', icon: '👥', screen: 'ListarAlunosScreen' },
+      { id: 4, nome: 'Instrutoras', icon: '👩‍🏫', screen: 'ListarInstrutorasScreen' },
+      { id: 9, nome: 'Evoluções', icon: '📋', screen: 'EvolucaoScreen' },
+    );
+
+    // 💰 Só a DONA vê Financeiro, Meu Estúdio e Configurações
+    if (tipo === 'estudio') {
+      items.push(
+        { id: 5, nome: 'Meu Estúdio', icon: '🏢', screen: 'SetupScreen' },
+        { id: 6, nome: 'Financeiro', icon: '💰', screen: 'FinanceiroScreen' },
+        { id: 7, nome: 'Configurações', icon: '⚙️', screen: 'ConfiguracoesScreen' },
+        { id: 8, nome: 'Gestão financeira', icon: '🧾', screen: 'EstudioFinanceScreen' },
+        { id: 12, nome: 'Salas', icon: '🚪', screen: 'SalasScreen' },
+        { id: 13, nome: 'Histórico de alunos', icon: '📚', screen: 'HistoricoAlunosScreen' },
       );
     }
 
-    // Items comuns
-    baseItems.push(
-      { id: 5, nome: 'Meu Estúdio', icon: '🏢', screen: 'SetupScreen' },
-      { id: 6, nome: 'Financeiro', icon: '💰', screen: 'FinanceiroScreen' },
-      { id: 7, nome: 'Configurações', icon: '⚙️', screen: 'ConfiguracoesScreen' },
-      { id: 8, nome: 'Ajuda', icon: '❓', screen: 'AjudaScreen' },
-    );
-
-    return baseItems;
+    items.push({ id: 10, nome: 'Ajuda / Suporte', icon: '❓', screen: '__SUPORTE__' });
+    return items;
   };
 
   const menuItems = getMenuItems();
 
   const handleMenuPress = (screen) => {
     onClose();
+
+    // Suporte centralizado no WhatsApp da mova: mesmo item para aluno,
+    // instrutora e dona de estúdio.
+    if (screen === '__SUPORTE__') {
+      const url = 'https://wa.me/5575992057013?text=' + encodeURIComponent('Olá! Preciso de ajuda com o Mova.');
+      Linking.openURL(url).catch(() => {
+        Alert.alert('Suporte', 'Não foi possível abrir o WhatsApp. Contato: (75) 99205-7013');
+      });
+      return;
+    }
     
     // Verifica se a tela existe antes de navegar
     try {
@@ -181,7 +215,19 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
               if (savedTheme) {
                 await AsyncStorage.setItem('@theme', savedTheme);
               }
-              
+
+              // Limpa o cache de imagem no dispositivo (fotos de perfil / logo).
+              // Assim, ao logar de novo, tudo é rebaixado fresco e nunca fica
+              // inconsistente (ex.: aluno trocou a foto na mesma URL).
+              try {
+                await Promise.all([
+                  Image.clearDiskCache(),
+                  Image.clearMemoryCache(),
+                ]);
+              } catch (e) {
+                console.log('Falha ao limpar cache de imagem (ignorado):', e);
+              }
+
               console.log('✅ Logout realizado com sucesso');
               onClose();
               
@@ -234,22 +280,15 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
         <View style={[styles.header, { borderBottomColor: drawerTheme.border }]}>
           <TouchableOpacity
             style={styles.profileContainer}
-            onPress={() => handleMenuPress('EditProfileScreen')}
-            activeOpacity={0.7}
+            onPress={() => {
+              // 🏢 Estúdio (dona) NÃO vai para o perfil — só o logo (sem ação).
+              // Usuários sem ser estúdio (instrutora/aluno) acessam o perfil.
+              if (userData.tipo === 'estudio') return;
+              handleMenuPress('EditProfileScreen');
+            }}
+            activeOpacity={userData.tipo === 'estudio' ? 1 : 0.7}
           >
-            {userData.foto ? (
-              <Image
-                source={{ uri: userData.foto }}
-                style={styles.avatarImage}
-                onError={() => setUserData({ ...userData, foto: '' })}
-              />
-            ) : (
-              <View style={[styles.avatarCircle, { backgroundColor: drawerTheme.primary }]}>
-                <Text style={styles.avatarText}>
-                  {userData.nome ? userData.nome.charAt(0).toUpperCase() : '?'}
-                </Text>
-              </View>
-            )}
+            <Avatar foto={userData.foto} nome={userData.nome} size={50} color={drawerTheme.primary} />
             <View style={styles.profileInfo}>
               <Text style={[styles.profileName, { color: drawerTheme.text }]} numberOfLines={1}>
                 {userData.nome}
@@ -276,7 +315,7 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
         >
           {menuItems.map((item) => (
             <TouchableOpacity
-              key={item.id}
+              key={item.screen}
               style={[
                 styles.menuItem,
                 { borderBottomColor: drawerTheme.border },
@@ -328,12 +367,17 @@ export default function DrawerMenu({ isVisible, onClose, isDarkMode, onToggleThe
                 {isDarkMode ? 'Modo Claro' : 'Modo Escuro'}
               </Text>
             </View>
-            <View style={[styles.toggleContainer, { backgroundColor: drawerTheme.card }]}>
+            <View
+              style={[
+                styles.toggleContainer,
+                { backgroundColor: isDarkMode ? drawerTheme.primary + '55' : drawerTheme.border },
+              ]}
+            >
               <View
                 style={[
                   styles.toggleCircle,
                   {
-                    backgroundColor: isDarkMode ? drawerTheme.primary : drawerTheme.textSecondary,
+                    backgroundColor: isDarkMode ? drawerTheme.primary : '#ffffff',
                     alignSelf: isDarkMode ? 'flex-end' : 'flex-start',
                   },
                 ]}
@@ -398,7 +442,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: -2, height: 0 },
     shadowOpacity: 0.25,
     shadowRadius: 10,
-    elevation: 10,
+    elevation: 0,
   },
 
   header: {

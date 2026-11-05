@@ -6,44 +6,59 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-
-const API_URL = 'http://192.168.1.114:8000/api';
+import { useTheme } from '../../contexts/ThemeContext';
+import { fetchDetail } from '../../services/apiService';
 
 export default function AtendimentosCard({ theme, onRefresh }) {
+  const { isDarkMode } = useTheme();
+  // Vidro roxo só no escuro; no claro mantém o card sólido original.
+  const cardStyle = isDarkMode
+    ? {
+        backgroundColor: 'rgba(255,255,255,0.07)',
+        borderWidth: 1,
+        borderColor: 'rgba(168,85,247,0.28)',
+      }
+    : { backgroundColor: theme.card };
   const [loading, setLoading] = useState(true);
+  const [modo, setModo] = useState('generico'); // 'generico' | 'instrutora'
   const [dados, setDados] = useState({
-    hoje: 0,
-    semana: 0,
-    mes: 0,
     label: 'Atendimentos',
+    aulas: { hoje: 0, semana: 0, mes: 0 },
+    faltas: { hoje: 0, semana: 0, mes: 0 },
+  });
+  const [instr, setInstr] = useState({
+    previstas_semana: 0,
+    previstas_mes: 0,
+    dadas_semana: 0,
+    dadas_mes: 0,
   });
 
   const fetchEstatisticas = useCallback(async () => {
     try {
-      const token = await AsyncStorage.getItem('@accessToken');
-      if (!token) {
-        console.log('Token nao encontrado');
-        setLoading(false);
-        return;
-      }
-
-      const response = await fetch(`${API_URL}/estatisticas-atendimentos/`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setDados({
-          hoje: data.hoje || 0,
-          semana: data.semana || 0,
-          mes: data.mes || 0,
-          label: data.label || 'Atendimentos',
-        });
+      const tipo = await AsyncStorage.getItem('@userTipo');
+      if (tipo === 'instrutora') {
+        setModo('instrutora');
+        // Usa apiService (com refresh automático de token).
+        const res = await fetchDetail('/instrutoras/meu-resumo/');
+        if (res.success && res.data) {
+          setInstr({
+            previstas_semana: res.data.previstas_semana || 0,
+            previstas_mes: res.data.previstas_mes || 0,
+            dadas_semana: res.data.dadas_semana || 0,
+            dadas_mes: res.data.dadas_mes || 0,
+          });
+        }
       } else {
-        console.log('Erro ao buscar estatisticas:', response.status);
+        setModo('generico');
+        const res = await fetchDetail('/estatisticas-atendimentos/');
+        if (res.success && res.data) {
+          const d = res.data;
+          setDados({
+            label: d.label || 'Atendimentos',
+            aulas: d.aulas || { hoje: d.hoje || 0, semana: d.semana || 0, mes: d.mes || 0 },
+            faltas: d.faltas || { hoje: 0, semana: 0, mes: 0 },
+          });
+        }
       }
     } catch (error) {
       console.error('Erro ao buscar estatisticas:', error);
@@ -65,7 +80,7 @@ export default function AtendimentosCard({ theme, onRefresh }) {
 
   if (loading) {
     return (
-      <View style={[styles.card, { backgroundColor: theme.card }]}>
+      <View style={[styles.card, cardStyle]}>
         <View style={styles.cardHeader}>
           <Text style={[styles.cardTitle, { color: theme.text }]}>
             {dados.label}
@@ -76,46 +91,70 @@ export default function AtendimentosCard({ theme, onRefresh }) {
     );
   }
 
+  // Instrutora: Aulas previstas (semana/mês) x Aulas dadas (semana/mês)
+  if (modo === 'instrutora') {
+    return (
+      <View style={[styles.card, cardStyle]}>
+        <View style={styles.cardHeader}>
+          <Text style={[styles.cardTitle, { color: theme.text }]}>Minhas aulas</Text>
+        </View>
+        <View style={styles.grid2}>
+          <View style={styles.col2}>
+            <Text style={[styles.colTitle, { color: theme.textSecondary }]}>Previstas</Text>
+            <View style={styles.linha2}>
+              <Text style={[styles.num2, { color: theme.primary }]}>{instr.previstas_semana}</Text>
+              <Text style={[styles.tag2, { color: theme.textSecondary }]}>semana</Text>
+            </View>
+            <View style={styles.linha2}>
+              <Text style={[styles.num2, { color: theme.primary }]}>{instr.previstas_mes}</Text>
+              <Text style={[styles.tag2, { color: theme.textSecondary }]}>mês</Text>
+            </View>
+          </View>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <View style={styles.col2}>
+            <Text style={[styles.colTitle, { color: theme.textSecondary }]}>Dadas</Text>
+            <View style={styles.linha2}>
+              <Text style={[styles.num2, { color: '#32C759' }]}>{instr.dadas_semana}</Text>
+              <Text style={[styles.tag2, { color: theme.textSecondary }]}>semana</Text>
+            </View>
+            <View style={styles.linha2}>
+              <Text style={[styles.num2, { color: '#32C759' }]}>{instr.dadas_mes}</Text>
+              <Text style={[styles.tag2, { color: theme.textSecondary }]}>mês</Text>
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  const Linha = ({ titulo, cor, vals }) => (
+    <View style={styles.linhaRow}>
+      <Text style={[styles.linhaTitulo, { color: theme.text }]}>{titulo}</Text>
+      <View style={styles.linhaVals}>
+        <View style={styles.linhaCell}>
+          <Text style={[styles.linhaNum, { color: cor }]}>{vals.hoje}</Text>
+          <Text style={[styles.linhaLabel, { color: theme.textSecondary }]}>hoje</Text>
+        </View>
+        <View style={styles.linhaCell}>
+          <Text style={[styles.linhaNum, { color: cor }]}>{vals.semana}</Text>
+          <Text style={[styles.linhaLabel, { color: theme.textSecondary }]}>semana</Text>
+        </View>
+        <View style={styles.linhaCell}>
+          <Text style={[styles.linhaNum, { color: cor }]}>{vals.mes}</Text>
+          <Text style={[styles.linhaLabel, { color: theme.textSecondary }]}>mês</Text>
+        </View>
+      </View>
+    </View>
+  );
+
   return (
-    <View style={[styles.card, { backgroundColor: theme.card }]}>
+    <View style={[styles.card, cardStyle]}>
       <View style={styles.cardHeader}>
-        <Text style={[styles.cardTitle, { color: theme.text }]}>
-          {dados.label}
-        </Text>
+        <Text style={[styles.cardTitle, { color: theme.text }]}>{dados.label}</Text>
       </View>
-
-      <View style={styles.statsContainer}>
-        <View style={styles.statItem}>
-          <Text style={[styles.statNumber, { color: theme.primary }]}>
-            {dados.hoje}
-          </Text>
-          <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
-            Hoje
-          </Text>
-        </View>
-
-        <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-        <View style={styles.statItem}>
-          <Text style={[styles.statNumber, { color: '#007AFF' }]}>
-            {dados.semana}
-          </Text>
-          <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
-            7 dias
-          </Text>
-        </View>
-
-        <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-        <View style={styles.statItem}>
-          <Text style={[styles.statNumber, { color: '#FF9500' }]}>
-            {dados.mes}
-          </Text>
-          <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
-            30 dias
-          </Text>
-        </View>
-      </View>
+      <Linha titulo="Aulas dadas" cor="#32C759" vals={dados.aulas} />
+      <View style={[styles.hDivider, { backgroundColor: theme.border }]} />
+      <Linha titulo="Faltas" cor="#FF453A" vals={dados.faltas} />
     </View>
   );
 }
@@ -129,7 +168,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   cardHeader: {
@@ -149,6 +188,23 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     alignItems: 'center',
   },
+
+  // Linha "Aulas dadas" / "Faltas" (hoje/semana/mês)
+  linhaRow: { marginVertical: 4 },
+  linhaTitulo: { fontSize: 13, fontWeight: '700', marginBottom: 8 },
+  linhaVals: { flexDirection: 'row', justifyContent: 'space-around' },
+  linhaCell: { alignItems: 'center', flex: 1 },
+  linhaNum: { fontSize: 26, fontWeight: '800' },
+  linhaLabel: { fontSize: 11, marginTop: 2 },
+  hDivider: { height: StyleSheet.hairlineWidth, marginVertical: 12 },
+
+  // Layout 2x2 da instrutora (previstas x dadas)
+  grid2: { flexDirection: 'row', alignItems: 'stretch' },
+  col2: { flex: 1, alignItems: 'center' },
+  colTitle: { fontSize: 12, fontWeight: '700', letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 8 },
+  linha2: { flexDirection: 'row', alignItems: 'baseline', marginVertical: 3 },
+  num2: { fontSize: 24, fontWeight: '800', minWidth: 34, textAlign: 'right' },
+  tag2: { fontSize: 13, marginLeft: 8 },
 
   statItem: {
     alignItems: 'center',

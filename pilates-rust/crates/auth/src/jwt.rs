@@ -17,6 +17,8 @@ pub struct Claims {
     pub sub: i64,        // user_id
     pub email: String,
     pub tipo: String,    // "estudio" | "instrutora" | "aluno"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estudio: Option<i64>,  // estudio_id do usuário (None para aluno)
     pub jti: Uuid,
     pub iat: i64,        // issued at (epoch)
     pub exp: i64,        // expiration (epoch)
@@ -25,11 +27,22 @@ pub struct Claims {
 
 impl Claims {
     pub fn new_access(user_id: i64, email: &str, tipo: TipoUsuario, ttl_secs: i64) -> Self {
+        Self::new_access_with_estudio(user_id, email, tipo, None, ttl_secs)
+    }
+
+    pub fn new_access_with_estudio(
+        user_id: i64,
+        email: &str,
+        tipo: TipoUsuario,
+        estudio: Option<i64>,
+        ttl_secs: i64,
+    ) -> Self {
         let now = Utc::now();
         Self {
             sub: user_id,
             email: email.to_string(),
             tipo: tipo.as_str().to_string(),
+            estudio,
             jti: Uuid::new_v4(),
             iat: now.timestamp(),
             exp: (now + Duration::seconds(ttl_secs)).timestamp(),
@@ -43,6 +56,7 @@ impl Claims {
             sub: user_id,
             email: email.to_string(),
             tipo: tipo.as_str().to_string(),
+            estudio: None,
             jti: Uuid::new_v4(),
             iat: now.timestamp(),
             exp: (now + Duration::seconds(ttl_secs)).timestamp(),

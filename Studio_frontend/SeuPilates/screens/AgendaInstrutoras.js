@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -7,21 +7,23 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
-  Image,
   RefreshControl,
   Modal,
   Dimensions,
   FlatList,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../contexts/ThemeContext';
+import AuroraLayer from '../components/glass/AuroraLayer';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+
 
 // Importar componentes e utilitarios otimizados
 import {
   AlunoCard,
   AlunoModal,
-  useAgendaCache,
   DIAS_SEMANA,
   DIAS_SEMANA_COMPLETO,
   MESES,
@@ -40,8 +42,10 @@ import {
   getWeekDays,
 } from '../components/Agenda/utils';
 import BottomTabBar from '../components/BottomTabBar';
-import { fetchList, fetchDetail, apiGet, apiPost } from '../services/apiService';
+import { fetchList, fetchDetail, apiGet, apiPost, resolveFotoUrl } from '../services/apiService';
+import Avatar from '../components/Avatar';
 import { API_ENDPOINTS } from '../config/api';
+import { databaseService, agendaHelper, syncService } from '../services/database';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -67,6 +71,7 @@ export default function AgendaInstrutoras({ navigation }) {
   const [salvandoStatus, setSalvandoStatus] = useState(false);
   const [podeEditarStatus, setPodeEditarStatus] = useState(true); // Se pode editar o status
   const [carregandoStatus, setCarregandoStatus] = useState(false); // Loading ao buscar status
+  const statusRequestRef = useRef(0);
   const [userTipo, setUserTipo] = useState(null); // 'estudio', 'instrutora', 'aluno'
 
   // Estados de navegacao temporal
@@ -85,24 +90,65 @@ export default function AgendaInstrutoras({ navigation }) {
     teal: isDarkMode ? '#64d2ff' : '#5ac8fa',
   };
 
-  // Hook de cache para otimizar requests
-  const { setCache, getCache, clearCache, updateAulaStatusCache, getAulaStatusCache } = useAgendaCache();
-
-  useEffect(() => {
-    loadInitialData();
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      loadInitialData();
+    }, [])
+  );
 
   useEffect(() => {
     if (selectedInstrutora) {
       loadAgendaInstrutora(selectedInstrutora.id);
     }
-  }, [selectedInstrutora]);
+  }, [selectedInstrutora, currentDate]);
+
+  /**
+   * Pull-to-refresh: sincroniza dados com API (manual)
+   */
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      console.log('🔄 Pull-to-refresh: Sincronizando com API...');
+
+      // Buscar dados do usuário logado
+      const user = JSON.parse(await AsyncStorage.getItem('@user'));
+
+      if (user?.tipo === 'estudio') {
+        // Sincronizar todos os dados do estúdio
+        await syncService.syncEstudioData();
+        // Marcar flag para forçar atualização da agenda
+        await AsyncStorage.setItem('@agenda_instrutoras_needs_sync', 'true');
+        // Recarregar dados locais
+        await loadInitialData();
+      } else if (user?.tipo === 'instrutora') {
+        // Sincronizar dados da instrutora
+        await syncService.syncInstrutoraData(user.user_id);
+        // Marcar flag para forçar atualização da agenda
+        await AsyncStorage.setItem('@agenda_instrutoras_needs_sync', 'true');
+        // Recarregar agenda dos dados locais atualizados
+        if (selectedInstrutora) {
+          await loadAgendaInstrutora(selectedInstrutora.id);
+        }
+      }
+
+      console.log('✅ Sincronização completa');
+    } catch (error) {
+      console.error('❌ Erro ao sincronizar:', error);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // ==========================================
   // FUNCOES DE CARREGAMENTO
   // ==========================================
 
   const loadInitialData = async () => {
+    // Garante que a agenda sempre abra no dia atual, *reforçado*
+    const today = new Date();
+    setCurrentDate(today); // Força a data atual
+    setSelectedDay(today); // Força o dia selecionado para o dia atual
+    
     try {
       const userData = await AsyncStorage.getItem('@userData');
       const user = userData ? JSON.parse(userData) : null;
@@ -123,64 +169,96 @@ export default function AgendaInstrutoras({ navigation }) {
         return;
       }
 
-      // Se for instrutora, carregar apenas a propria agenda
+      // Se for instrutora: abre na PRÓPRIA agenda por padrão, mas também
+      // carrega a lista do estúdio para poder visualizar outras agendas.
       if (user?.tipo === 'instrutora') {
-        setSelectedInstrutora({
-          id: user.user_id,
-          email: user.email,
-          first_name: user.first_name,
-          last_name: user.last_name,
-          foto_perfil_url: user.foto_perfil,
-        });
-        await loadAgendaInstrutora(user.user_id);
+        const eidInstr = await AsyncStorage.getItem('@estudioId');
+        const instrRes = await fetchList(
+          API_ENDPOINTS.INSTRUTORAS.BASE,
+          eidInstr ? { estudio_id: eidInstr } : null
+        );
+        const instrutorasLoaded = instrRes.success ? (instrRes.data || []) : [];
+
+        // Instrutora só gerencia a própria agenda — nunca mostra seletor de colegas.
+        const eu =
+          instrutorasLoaded.find((i) => String(i.id) === String(user.user_id)) || {
+            id: user.user_id,
+            email: user.email,
+            first_name: user.first_name,
+            last_name: user.last_name,
+            foto_perfil_url: user.foto_perfil,
+          };
+        setInstrutoras([eu]);
+        setSelectedInstrutora(eu);
+        await loadAgendaInstrutora(eu.id);
       } else {
-        // Se for estudio, carregar lista de instrutoras
-        const result = await fetchList(API_ENDPOINTS.INSTRUTORAS.BASE);
+        // Se for estudio, carregar lista de instrutoras da API (escopado por estúdio)
+        const eidAg = await AsyncStorage.getItem('@estudioId');
+        const instrRes = await fetchList(
+          API_ENDPOINTS.INSTRUTORAS.BASE,
+          eidAg ? { estudio_id: eidAg } : null
+        );
+        const instrutorasLoaded = instrRes.success ? instrRes.data : [];
+        setInstrutoras(instrutorasLoaded);
 
-        if (result.success) {
-          setInstrutoras(result.data);
-
-          // Selecionar primeira instrutora por padrao
-          if (result.data.length > 0) {
-            setSelectedInstrutora(result.data[0]);
-          }
+        // Selecionar primeira instrutora por padrao
+        if (instrutorasLoaded.length > 0) {
+          setSelectedInstrutora(instrutorasLoaded[0]);
         }
       }
 
-      // Carregar matriculas para ter info dos planos
-      const matriculasResult = await fetchList(`${API_ENDPOINTS.MATRICULAS_PLANO.BASE}ativas/`);
-
-      if (matriculasResult.success) {
-        setMatriculasPlano(matriculasResult.data);
-      }
-
-      // Carregar dias de funcionamento do estudio
-      const diasResult = await fetchList(API_ENDPOINTS.DIAS.BASE);
-
-      if (diasResult.success) {
-        // Filtrar apenas os dias ativos
-        const diasAtivos = diasResult.data.filter(d => d.ativo).map(d => d.dia_semana);
-        setDiasEstudio(diasAtivos);
-      }
+      // Matrículas ativas + dias de funcionamento DIRETO da API (sem SQLite), por estúdio.
+      const eidAg2 = await AsyncStorage.getItem('@estudioId');
+      const pAg = eidAg2 ? { estudio_id: eidAg2, estudio: eidAg2 } : null;
+      const [mpRes, diasRes] = await Promise.all([
+        fetchList(API_ENDPOINTS.MATRICULAS_PLANO.BASE, pAg),
+        fetchList(`${API_ENDPOINTS.DIAS.BASE}disponiveis/`, pAg),
+      ]);
+      const matriculasAtivas = (mpRes.success ? (mpRes.data || []) : []).filter(
+        (m) => m.status === 'ativo'
+      );
+      setMatriculasPlano(matriculasAtivas);
+      const diasAtivos = (diasRes.success ? (diasRes.data || []) : []).map((d) => d.dia_semana);
+      setDiasEstudio(diasAtivos);
 
     } catch (error) {
       console.error('Erro ao carregar dados:', error);
       Alert.alert('Erro', 'Falha ao carregar dados');
+      // Em caso de erro, ainda garantir que a data seja a de hoje
+      setCurrentDate(today);
+      setSelectedDay(today);
     } finally {
       setLoading(false);
       setRefreshing(false);
+      // Última garantia de que as datas estão corretas ao finalizar
+      setCurrentDate(today);
+      setSelectedDay(today);
     }
   };
 
   const loadAgendaInstrutora = async (instrutoraId) => {
+    // 100% API (sem SQLite/cache): busca a agenda completa do backend.
     try {
-      const result = await fetchList(`${API_ENDPOINTS.INSTRUTORAS.DETAIL(instrutoraId)}agenda_completa/`);
+      const result = await fetchList(
+        `${API_ENDPOINTS.INSTRUTORAS.DETAIL(instrutoraId)}agenda_completa/`
+      );
 
-      if (result.success) {
-        setAgendaData(result.data);
+      if (result.success && result.data) {
+        setAgendaData({
+          instrutora_id: instrutoraId,
+          agenda: result.data.agenda || [],
+          aulas_extras: result.data.aulas_extras || [],
+          aulas_cedidas: result.data.aulas_cedidas || [],
+          estatisticas: result.data.estatisticas || {},
+        });
+        console.log(`✅ Agenda da API: ${(result.data.agenda || []).length} dias`);
+      } else {
+        setAgendaData({ instrutora_id: instrutoraId, agenda: [], estatisticas: {} });
+        console.warn('⚠️ Agenda vazia/erro:', result.error);
       }
     } catch (error) {
-      console.error('Erro ao carregar agenda:', error);
+      console.error('❌ Erro ao carregar agenda:', error);
+      Alert.alert('Erro', 'Falha ao carregar agenda');
     }
   };
 
@@ -193,45 +271,37 @@ export default function AgendaInstrutoras({ navigation }) {
   // FUNCOES AUXILIARES
   // ==========================================
 
-  const getPlanoAluno = (alunoId) => {
-    const matricula = matriculasPlano.find(m => m.aluno === alunoId);
-    return matricula ? matricula.plano_nome : 'Plano nao informado';
-  };
-
   const getMatriculaPlanoAluno = (alunoId) => {
-    return matriculasPlano.find(m => m.aluno === alunoId);
+    // Esta função agora é mais um fallback, a lógica principal deve usar o ID direto
+    return matriculasPlano.find(m => m.aluno_id === alunoId);
   };
 
   // Funcao para consultar status atual da aula
   // Aceita uma data opcional para quando chamado da view semanal
   // OTIMIZADO: Primeiro verifica cache local antes de fazer request
   const consultarStatusAula = async (aluno, horario, dataOverride = null) => {
+    const requestId = ++statusRequestRef.current;
     setCarregandoStatus(true);
-    try {
-      const matriculaPlano = getMatriculaPlanoAluno(aluno.id);
+    setStatusAula('aguardando');
+    setPodeEditarStatus(false);
 
-      if (!matriculaPlano || !selectedInstrutora) {
-        setStatusAula('aguardando');
-        setPodeEditarStatus(true);
+    try {
+      // Usa o matricula_plano_id que vem do aluno na agenda, que é o correto
+      const matriculaPlanoId = aluno.matricula_plano_id;
+
+      if (!matriculaPlanoId || !selectedInstrutora) {
+        if (requestId === statusRequestRef.current) {
+          setStatusAula('aguardando');
+          setPodeEditarStatus(false);
+        }
         return;
       }
 
-      // Usar dataOverride se fornecida, senao usar selectedDay
       const dataParaUsar = dataOverride || selectedDay;
       const dataAula = formatDateForAPI(dataParaUsar);
 
-      // OTIMIZACAO: Verificar cache primeiro
-      const cachedStatus = await getAulaStatusCache(matriculaPlano.id, dataAula, horario.inicio);
-      if (cachedStatus) {
-        setStatusAula(cachedStatus.status);
-        setPodeEditarStatus(cachedStatus.pode_editar);
-        setCarregandoStatus(false);
-        return;
-      }
-
-      // Se nao tem cache, buscar do servidor
       const params = {
-        matricula_plano: matriculaPlano.id,
+        matricula_plano: matriculaPlanoId,
         instrutora: selectedInstrutora.id,
         data_aula: dataAula,
         horario_inicio: horario.inicio,
@@ -239,27 +309,30 @@ export default function AgendaInstrutoras({ navigation }) {
 
       const result = await fetchList(`${API_ENDPOINTS.AULAS.BASE}consultar_status/`, params);
 
-      if (result.success) {
-        setStatusAula(result.data.status);
-        setPodeEditarStatus(result.data.pode_editar);
+      // Ignora respostas antigas se o usuário já abriu outro dia/aluno.
+      if (requestId !== statusRequestRef.current) return;
 
-        // Salvar no cache para proximas consultas
-        await updateAulaStatusCache(matriculaPlano.id, dataAula, horario.inicio, result.data.status);
+      if (result.success) {
+        const status = result.data.status === 'nao_iniciada' ? 'aguardando' : result.data.status;
+        setStatusAula(status);
+        setPodeEditarStatus(!!result.data.pode_editar);
       } else {
         setStatusAula('aguardando');
-        setPodeEditarStatus(true);
+        setPodeEditarStatus(false);
       }
     } catch (error) {
+      if (requestId !== statusRequestRef.current) return;
       console.error('Erro ao consultar status:', error);
       setStatusAula('aguardando');
-      setPodeEditarStatus(true);
+      setPodeEditarStatus(false);
     } finally {
-      setCarregandoStatus(false);
+      if (requestId === statusRequestRef.current) {
+        setCarregandoStatus(false);
+      }
     }
   };
 
   // Funcao para atualizar status da aula
-  // OTIMIZADO: Usa retorno do POST e atualiza cache local (sem GET adicional)
   const atualizarStatusAula = async (status) => {
     if (!selectedAluno || !selectedAluno.horario) {
       Alert.alert('Erro', 'Dados do aluno ou horario nao encontrados');
@@ -269,20 +342,64 @@ export default function AgendaInstrutoras({ navigation }) {
     setSalvandoStatus(true);
 
     try {
-      const matriculaPlano = getMatriculaPlanoAluno(selectedAluno.id);
+      // Pega o ID da matrícula do plano diretamente do aluno selecionado.
+      // Este é o ID correto para o horário/plano específico.
+      const matriculaPlanoId = selectedAluno.matricula_plano_id;
 
-      if (!matriculaPlano) {
-        Alert.alert('Erro', 'Matricula do plano nao encontrada');
+      if (!matriculaPlanoId) {
+        Alert.alert('Erro', 'ID da matrícula do plano não foi encontrado no aluno selecionado.');
         setSalvandoStatus(false);
         return;
       }
 
-      // Formatar data do dia selecionado no calendario
-      const dataAula = formatDateForAPI(selectedDay);
+      // Instrutora só altera status no dia da aula; dona pode corrigir qualquer dia.
+      // Isso evita seleção acidental em outro dia e impacto financeiro indevido.
+      const dataRefInstr = selectedAluno.dataAula || selectedDay;
+      if (userTipo === 'instrutora') {
+        const hojeInstr = new Date();
+        const dInstr = new Date(dataRefInstr);
+        if (
+          dInstr.getFullYear() !== hojeInstr.getFullYear() ||
+          dInstr.getMonth() !== hojeInstr.getMonth() ||
+          dInstr.getDate() !== hojeInstr.getDate()
+        ) {
+          Alert.alert('Dia da aula', 'Você só pode alterar o status no dia da aula.');
+          setSalvandoStatus(false);
+          return;
+        }
+      }
+
+      // Trava de data (espelha o backend): não marcar aulas de datas futuras COMO DADAS.
+      // Só trava finalizada/nao_compareceu (aula "aconteceu"). Cancelamentos com
+      // antecedência (ausencia_justificada/profissional) e "aguardando" são liberados
+      // no futuro (é o fluxo de cancelar/repor).
+      // instrutora: só hoje/passado. dona (estudio): até amanhã.
+      const marcaComoDada = status === 'finalizada' || status === 'nao_compareceu';
+      if (marcaComoDada && userTipo !== 'admin') {
+        const dataReferencia = selectedAluno.dataAula || selectedDay;
+        const hojeD = new Date(); hojeD.setHours(0, 0, 0, 0);
+        const diaD = new Date(dataReferencia); diaD.setHours(0, 0, 0, 0);
+        const limiteD = new Date(hojeD);
+        if (userTipo === 'estudio') limiteD.setDate(limiteD.getDate() + 1);
+        if (diaD > limiteD) {
+          Alert.alert(
+            'Data futura',
+            userTipo === 'estudio'
+              ? 'Você só pode dar aulas até amanhã. Marque no dia da aula ou depois.'
+              : 'Não dá pra marcar aula futura como dada. Marque no dia da aula ou depois.'
+          );
+          setSalvandoStatus(false);
+          return;
+        }
+      }
+
+      const dataReferencia = selectedAluno.dataAula || selectedDay;
+      const dataAula = formatDateForAPI(dataReferencia);
 
       const result = await apiPost(`${API_ENDPOINTS.AULAS.BASE}registrar_aula/`, {
-        matricula_plano: matriculaPlano.id,
+        matricula_plano: matriculaPlanoId, // USA O ID CORRETO
         atribuicao: selectedAluno.horario.atribuicao_id,
+        instrutora_id: selectedInstrutora?.id,
         data_aula: dataAula,
         horario_inicio: selectedAluno.horario.inicio,
         horario_fim: selectedAluno.horario.fim,
@@ -290,20 +407,9 @@ export default function AgendaInstrutoras({ navigation }) {
       });
 
       if (result.success) {
-        // OTIMIZACAO: O POST ja retorna os dados atualizados
-        // Atualizar estado local imediatamente
         setStatusAula(status);
-        setPodeEditarStatus(status === 'aguardando');
-
-        // OTIMIZACAO: Atualizar cache local para evitar GET futuro
-        await updateAulaStatusCache(
-          matriculaPlano.id,
-          dataAula,
-          selectedAluno.horario.inicio,
-          status
-        );
-
-        // Mostrar mensagem de sucesso
+        // A dona pode continuar corrigindo o status; a instrutora só registra.
+        setPodeEditarStatus(userTipo === 'estudio' || userTipo === 'admin');
         Alert.alert('Sucesso', MENSAGENS_STATUS[status] || 'Status atualizado');
       } else {
         Alert.alert('Erro', result.error || 'Erro ao atualizar status');
@@ -398,9 +504,17 @@ export default function AgendaInstrutoras({ navigation }) {
       if (!agendaData?.agenda) return allDays;
 
       // Pega os dias que a instrutora tem horarios atribuidos
-      const diasInstrutora = agendaData.agenda
-        .filter(d => d.horarios && d.horarios.length > 0)
-        .map(d => d.dia_semana);
+      const diasInstrutora = [
+        ...agendaData.agenda
+          .filter(d => d.horarios && d.horarios.length > 0)
+          .map(d => d.dia_semana),
+        ...(agendaData.aulas_extras || []).map((e) => {
+          const [y, m, dd] = (e.data || '').split('-').map(Number);
+          const dt = new Date(y, m - 1, dd);
+          const jsDay = dt.getDay();
+          return jsDay === 0 ? 6 : jsDay - 1;
+        }),
+      ];
 
       return allDays.filter(d => {
         const jsDay = d.getDay();
@@ -417,13 +531,66 @@ export default function AgendaInstrutoras({ navigation }) {
     if (!agendaData?.agenda) return [];
 
     const dayOfWeek = date.getDay();
-    // Converter para o formato do backend (0 = Segunda, 6 = Domingo)
     const backendDayOfWeek = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
 
     const diaAgenda = agendaData.agenda.find(d => d.dia_semana === backendDayOfWeek);
-    if (!diaAgenda) return [];
 
-    return diaAgenda.horarios.filter(h => h.alunos_matriculados && h.alunos_matriculados.length > 0);
+    // Clonar os horários para não modificar o estado original. Se não houver
+    // grade fixa nesse dia, ainda pode haver aula pontual de substituição/reposição.
+    const horariosDoDia = diaAgenda
+      ? JSON.parse(JSON.stringify(diaAgenda.horarios))
+      : [];
+
+    // Para cada horário, filtrar os alunos cuja matrícula ainda está ativa na data específica
+    horariosDoDia.forEach(horario => {
+      if (horario.alunos_matriculados) {
+        horario.alunos_matriculados = horario.alunos_matriculados.filter(aluno => {
+          // Filtra pela data de fim (lógica existente)
+          if (!aluno.data_fim) return false;
+          const dataFimAluno = new Date(`${aluno.data_fim}T23:59:59`);
+          if (!(date <= dataFimAluno)) {
+            return false;
+          }
+
+          // NOVO: Filtra por aulas_restantes para planos 'rotativo'
+          if (aluno.plano_tipo === 'rotativo') {
+            // Só mostra o aluno se ainda tiver aulas restantes
+            return aluno.aulas_restantes > 0;
+          }
+
+          // Para planos 'fixo', apenas a data de fim é relevante (já tratada acima)
+          return true; // Mantém o aluno se todas as condições anteriores forem atendidas
+        });
+      }
+    });
+
+    // Aulas pontuais de substituição/reposição: aparecem só na data real,
+    // nunca como se fossem parte da grade fixa da instrutora.
+    const dataKey = formatDateForAPI(date);
+    const extras = (agendaData.aulas_extras || [])
+      .filter((e) => e.data === dataKey)
+      .map((e) => ({ ...e, extra: true }));
+
+    // A grade fixa da própria instrutora fica vermelha e somente leitura
+    // quando aquela aula foi cedida por substituição/reposição.
+    horariosDoDia.forEach((h) => {
+      const cedida = (agendaData.aulas_cedidas || []).some((c) => {
+        if (c.data !== dataKey) return false;
+        if (c.atribuicao_id && h.atribuicao_id && c.atribuicao_id !== h.atribuicao_id) return false;
+        if (c.horario_inicio && !h.inicio.startsWith(c.horario_inicio.slice(0, 5))) return false;
+        return true;
+      });
+      if (cedida) {
+        h.somenteLeitura = true;
+        h.cedida = true;
+      }
+    });
+
+    // Retornar apenas os horários que ainda têm alunos após a filtragem
+    const recorrentes = horariosDoDia.filter(
+      (h) => h.alunos_matriculados && h.alunos_matriculados.length > 0
+    );
+    return [...recorrentes, ...extras];
   };
 
   const hasAulasOnDay = (date) => {
@@ -504,22 +671,30 @@ export default function AgendaInstrutoras({ navigation }) {
   );
 
   // Card do Aluno
-  const renderAlunoCard = (aluno, horario, showHorario = true) => {
-    const planoNome = getPlanoAluno(aluno.id);
+  const renderAlunoCard = (aluno, horario, showHorario = true, dataOverride = null) => {
+    const planoNome = aluno.plano_nome;
     const iniciais = aluno.first_name && aluno.last_name
       ? `${aluno.first_name[0]}${aluno.last_name[0]}`.toUpperCase()
       : aluno.email[0].toUpperCase();
+    const somenteLeitura = !!horario?.somenteLeitura;
 
     return (
       <TouchableOpacity
         key={`${aluno.id}-${horario?.id || 'list'}`}
-        style={[styles.alunoCard, { backgroundColor: theme.card }]}
+        disabled={somenteLeitura}
+        style={[
+          styles.alunoCard,
+          { backgroundColor: somenteLeitura ? theme.danger + '12' : theme.card },
+          somenteLeitura && { borderWidth: 1, borderColor: theme.danger, opacity: 0.9 },
+        ]}
         onPress={() => {
-          setSelectedAluno({ ...aluno, horario, planoNome });
+          const dataAula = dataOverride || selectedDay;
+          setSelectedDay(dataAula);
+          setSelectedAluno({ ...aluno, horario, planoNome, dataAula });
           setShowAlunoModal(true);
-          // Consultar status real da aula
+          // Consultar status real da aula na data correta
           if (horario) {
-            consultarStatusAula(aluno, horario);
+            consultarStatusAula(aluno, horario, dataAula);
           }
         }}
         activeOpacity={0.7}
@@ -527,7 +702,7 @@ export default function AgendaInstrutoras({ navigation }) {
         {/* Foto do aluno */}
         {aluno.foto_perfil_url ? (
           <Image
-            source={{ uri: aluno.foto_perfil_url }}
+            source={{ uri: resolveFotoUrl(aluno.foto_perfil_url) }}
             style={styles.alunoFoto}
           />
         ) : (
@@ -553,6 +728,11 @@ export default function AgendaInstrutoras({ navigation }) {
           {showHorario && horario && (
             <Text style={[styles.alunoHorario, { color: theme.textSecondary }]}>
               {formatTime(horario.inicio, horario.fim)}
+            </Text>
+          )}
+          {somenteLeitura && (
+            <Text style={{ color: theme.danger, fontSize: 10, fontWeight: '800', marginTop: 3 }}>
+              SUBSTITUÍDA · somente leitura
             </Text>
           )}
         </View>
@@ -822,17 +1002,18 @@ export default function AgendaInstrutoras({ navigation }) {
                         key={horarioIndex}
                         style={[
                           styles.weekHorarioCard,
-                          { backgroundColor: theme.card },
+                          { backgroundColor: horario.extra ? theme.warning + '12' : theme.card },
+                          horario.extra && { borderWidth: 1.5, borderColor: theme.warning },
                           feriado && { borderLeftWidth: 3, borderLeftColor: theme.danger },
                         ]}
                       >
                         <View style={[
                           styles.weekHorarioHeader,
-                          { backgroundColor: feriado ? theme.danger + '20' : theme.primary + '20' }
+                          { backgroundColor: horario.extra ? theme.warning + '25' : (feriado ? theme.danger + '20' : theme.primary + '20') }
                         ]}>
                           <Text style={[
                             styles.weekHorarioTime,
-                            { color: feriado ? theme.danger : theme.primary }
+                            { color: horario.extra ? theme.warning : (feriado ? theme.danger : theme.primary) }
                           ]}>
                             {formatTime(horario.inicio, horario.fim)}
                           </Text>
@@ -840,15 +1021,29 @@ export default function AgendaInstrutoras({ navigation }) {
                             {horario.alunos_matriculados?.length || 0} aluno(s)
                           </Text>
                         </View>
+                        {horario.extra ? (
+                          <Text style={{ color: theme.warning, fontSize: 9, fontWeight: '800', paddingHorizontal: 6, marginTop: 3 }}>
+                            {horario.substituicao ? 'SUBSTITUIÇÃO' : 'REPOSIÇÃO'} · somente neste dia
+                          </Text>
+                        ) : null}
 
                         {horario.alunos_matriculados?.map((aluno, alunoIndex) => (
                           <TouchableOpacity
                             key={alunoIndex}
-                            style={styles.weekAlunoItem}
+                            disabled={!!horario.somenteLeitura}
+                            style={[
+                              styles.weekAlunoItem,
+                              horario.somenteLeitura && {
+                                backgroundColor: theme.danger + '15',
+                                borderWidth: 1,
+                                borderColor: theme.danger,
+                              },
+                            ]}
                             onPress={() => {
+                              if (horario.somenteLeitura) return;
                               // IMPORTANTE: Atualizar selectedDay para a data desta coluna!
                               setSelectedDay(date);
-                              setSelectedAluno({ ...aluno, horario, planoNome: getPlanoAluno(aluno.id) });
+                              setSelectedAluno({ ...aluno, horario, planoNome: aluno.plano_nome, dataAula: date });
                               setShowAlunoModal(true);
                               // Consultar status real da aula - usar a data correta
                               setTimeout(() => consultarStatusAula(aluno, horario, date), 100);
@@ -856,7 +1051,7 @@ export default function AgendaInstrutoras({ navigation }) {
                           >
                             {aluno.foto_perfil_url ? (
                               <Image
-                                source={{ uri: aluno.foto_perfil_url }}
+                                source={{ uri: resolveFotoUrl(aluno.foto_perfil_url) }}
                                 style={styles.weekAlunoFoto}
                               />
                             ) : (
@@ -870,8 +1065,8 @@ export default function AgendaInstrutoras({ navigation }) {
                               <Text style={[styles.weekAlunoNome, { color: theme.text }]} numberOfLines={1}>
                                 {aluno.first_name || aluno.email.split('@')[0]}
                               </Text>
-                              <Text style={[styles.weekAlunoPlano, { color: theme.purple }]} numberOfLines={1}>
-                                {getPlanoAluno(aluno.id)}
+                              <Text style={[styles.weekAlunoPlano, { color: horario.somenteLeitura ? theme.danger : theme.purple }]} numberOfLines={1}>
+                                {horario.somenteLeitura ? 'SUBSTITUÍDA · somente leitura' : aluno.plano_nome}
                               </Text>
                             </View>
                           </TouchableOpacity>
@@ -964,15 +1159,27 @@ export default function AgendaInstrutoras({ navigation }) {
             horarios.map((horario, index) => (
               <View
                 key={index}
-                style={[styles.dailyHorarioSection, { backgroundColor: theme.card }]}
+                style={[
+                  styles.dailyHorarioSection,
+                  {
+                    backgroundColor: horario.extra ? theme.warning + '12' : theme.card,
+                    borderWidth: horario.extra ? 1.5 : 0,
+                    borderColor: horario.extra ? theme.warning : 'transparent',
+                  },
+                ]}
               >
                 {/* Cabecalho do horario */}
                 <View style={[styles.dailyHorarioHeader, { borderBottomColor: theme.border }]}>
-                  <View style={[styles.dailyTimeBox, { backgroundColor: theme.primary }]}>
+                  <View style={[styles.dailyTimeBox, { backgroundColor: horario.extra ? theme.warning : theme.primary }]}>
                     <Text style={styles.dailyTimeText}>
                       {formatTime(horario.inicio, horario.fim)}
                     </Text>
                   </View>
+                  {horario.extra ? (
+                    <Text style={{ color: theme.warning, fontSize: 10, fontWeight: '800', marginLeft: 8 }}>
+                      {horario.substituicao ? 'SUBSTITUIÇÃO' : 'REPOSIÇÃO'}
+                    </Text>
+                  ) : null}
                   <View style={styles.dailyHorarioStats}>
                     <Text style={[styles.dailyHorarioCount, { color: theme.text }]}>
                       {horario.alunos_matriculados?.length || 0} aluno(s)
@@ -1009,6 +1216,14 @@ export default function AgendaInstrutoras({ navigation }) {
     );
   };
 
+  // Data correspondente ao dia da semana (0=Segunda ... 6=Domingo)
+  // dentro da semana atualmente exibida.
+  const getDateForBackendDia = (diaSemana) => {
+    const jsDay = BACKEND_DIA_MAP[diaSemana];
+    const week = getWeekDays(currentDate);
+    return week.find(d => d.getDay() === jsDay) || selectedDay;
+  };
+
   // Visualizacao em Lista
   const renderListView = () => {
     if (!agendaData?.agenda) {
@@ -1028,6 +1243,7 @@ export default function AgendaInstrutoras({ navigation }) {
       .map(dia => ({
         dia: dia.dia_nome,
         dia_semana: dia.dia_semana,
+        data: getDateForBackendDia(dia.dia_semana),
         horarios: dia.horarios.filter(h => h.alunos_matriculados?.length > 0),
       }));
 
@@ -1072,7 +1288,7 @@ export default function AgendaInstrutoras({ navigation }) {
                   {diaInfo.dia}
                 </Text>
                 <Text style={[styles.listDiaSubtitle, { color: theme.textSecondary }]}>
-                  {diaInfo.horarios.reduce((acc, h) => acc + (h.alunos_matriculados?.length || 0), 0)} aluno(s)
+                  {String(diaInfo.data.getDate()).padStart(2, '0')}/{String(diaInfo.data.getMonth() + 1).padStart(2, '0')} · {diaInfo.horarios.reduce((acc, h) => acc + (h.alunos_matriculados?.length || 0), 0)} aluno(s)
                 </Text>
               </View>
 
@@ -1086,7 +1302,7 @@ export default function AgendaInstrutoras({ navigation }) {
 
                   {horario.alunos_matriculados?.map((aluno, alunoIndex) => (
                     <View key={alunoIndex} style={styles.listAlunoWrapper}>
-                      {renderAlunoCard(aluno, horario)}
+                      {renderAlunoCard(aluno, horario, true, diaInfo.data)}
                     </View>
                   ))}
                 </View>
@@ -1120,7 +1336,7 @@ export default function AgendaInstrutoras({ navigation }) {
       onRequestClose={() => setShowInstrutoraModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Selecionar Instrutora
@@ -1143,7 +1359,14 @@ export default function AgendaInstrutoras({ navigation }) {
                   key={instrutora.id}
                   style={[
                     styles.instrutoraModalItem,
-                    { backgroundColor: isSelected ? theme.primary + '20' : theme.background },
+                    {
+                      backgroundColor: isSelected
+                        ? (isDarkMode ? 'rgba(168,85,247,0.25)' : 'rgba(139,61,255,0.12)')
+                        : (isDarkMode ? 'rgba(168,85,247,0.08)' : 'rgba(255,255,255,0.7)'),
+                      borderColor: isSelected
+                        ? theme.primary
+                        : (isDarkMode ? 'rgba(168,85,247,0.30)' : 'rgba(0,0,0,0.08)'),
+                    },
                   ]}
                   onPress={() => {
                     setSelectedInstrutora(instrutora);
@@ -1152,7 +1375,7 @@ export default function AgendaInstrutoras({ navigation }) {
                 >
                   {instrutora.foto_perfil_url ? (
                     <Image
-                      source={{ uri: instrutora.foto_perfil_url }}
+                      source={{ uri: resolveFotoUrl(instrutora.foto_perfil_url) }}
                       style={styles.instrutoraModalAvatar}
                     />
                   ) : (
@@ -1175,11 +1398,33 @@ export default function AgendaInstrutoras({ navigation }) {
                     </Text>
                   </View>
 
-                  {isSelected && (
-                    <View style={[styles.checkMark, { backgroundColor: theme.success }]}>
-                      <Text style={styles.checkMarkText}>{'check'}</Text>
-                    </View>
-                  )}
+                  {/* Botão "Selecionar" sempre visível — verde se já é a atual,
+                      roxo/primário caso contrário. Mais claro que o check
+                      que só aparecia pra quem já estava marcada. */}
+                  <TouchableOpacity
+                    style={[
+                      styles.instrutoraSelectBtn,
+                      {
+                        backgroundColor: isSelected
+                          ? (isDarkMode ? 'rgba(48,209,88,0.18)' : 'rgba(48,209,88,0.15)')
+                          : (isDarkMode ? 'rgba(168,85,247,0.20)' : 'rgba(139,61,255,0.10)'),
+                        borderColor: isSelected ? theme.success : theme.primary,
+                      },
+                    ]}
+                    onPress={() => {
+                      setSelectedInstrutora(instrutora);
+                      setShowInstrutoraModal(false);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.instrutoraSelectBtnText,
+                        { color: isSelected ? theme.success : theme.primary },
+                      ]}
+                    >
+                      {isSelected ? '✓ Selecionada' : 'Selecionar'}
+                    </Text>
+                  </TouchableOpacity>
                 </TouchableOpacity>
               );
             })}
@@ -1198,7 +1443,7 @@ export default function AgendaInstrutoras({ navigation }) {
       onRequestClose={() => setShowAlunoModal(false)}
     >
       <View style={styles.modalOverlay}>
-        <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+        <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               Detalhes do Aluno
@@ -1217,7 +1462,7 @@ export default function AgendaInstrutoras({ navigation }) {
                 {/* Avatar grande */}
                 {selectedAluno.foto_perfil_url ? (
                   <Image
-                    source={{ uri: selectedAluno.foto_perfil_url }}
+                    source={{ uri: resolveFotoUrl(selectedAluno.foto_perfil_url) }}
                     style={styles.alunoModalAvatar}
                   />
                 ) : (
@@ -1283,7 +1528,7 @@ export default function AgendaInstrutoras({ navigation }) {
                   </Text>
                   <Text style={[styles.statusSectionSubtitle, { color: theme.textSecondary }]}>
                     {!podeEditarStatus
-                      ? `Status ja registrado: ${statusAula === 'finalizada' ? 'Aula realizada' : statusAula === 'nao_compareceu' ? 'Falta registrada' : statusAula === 'ausencia_justificada' ? 'Falta justificada' : statusAula === 'ausencia_profissional' ? 'Ausencia do prof.' : statusAula}`
+                      ? `Status ja registrado: ${statusAula === 'confirmado' ? 'Presenca confirmada' : statusAula === 'finalizada' ? 'Aula realizada' : statusAula === 'nao_compareceu' ? 'Falta registrada' : statusAula === 'ausencia_justificada' ? 'Falta justificada' : statusAula === 'ausencia_profissional' ? 'Ausencia do prof.' : statusAula}`
                       : userTipo === 'aluno'
                         ? 'Confirme sua presenca ou justifique falta'
                         : 'Selecione o status para registrar a presenca'
@@ -1302,26 +1547,26 @@ export default function AgendaInstrutoras({ navigation }) {
                       {/* Para ALUNOS: mostrar apenas opcoes simplificadas */}
                       {userTipo === 'aluno' ? (
                         <>
-                          {/* Confirmar Presenca (= Finalizada) */}
+                          {/* Confirmar Presenca (status confirmado; financeiro só ao finalizar) */}
                           <TouchableOpacity
                             style={[
                               styles.statusButton,
                               styles.statusButtonLarge,
-                              { backgroundColor: statusAula === 'finalizada' ? theme.success : theme.success + '20' },
+                              { backgroundColor: statusAula === 'confirmado' ? theme.success : theme.success + '20' },
                               !podeEditarStatus && styles.statusButtonDisabled,
                             ]}
-                            onPress={() => atualizarStatusAula('finalizada')}
+                            onPress={() => atualizarStatusAula('confirmado')}
                             disabled={salvandoStatus || !podeEditarStatus}
                           >
                             <Text style={[
                               styles.statusButtonSigla,
-                              { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                              { color: statusAula === 'confirmado' ? '#fff' : theme.success },
                             ]}>
                               ✓
                             </Text>
                             <Text style={[
                               styles.statusButtonLabel,
-                              { color: statusAula === 'finalizada' ? '#fff' : theme.success },
+                              { color: statusAula === 'confirmado' ? '#fff' : theme.success },
                             ]}>
                               Confirmar Presenca
                             </Text>
@@ -1566,6 +1811,7 @@ export default function AgendaInstrutoras({ navigation }) {
   if (loading) {
     return (
       <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.primary} />
@@ -1579,6 +1825,7 @@ export default function AgendaInstrutoras({ navigation }) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
+      {isDarkMode && <AuroraLayer />}
       <StatusBar style={isDarkMode ? 'light' : 'dark'} />
 
       {/* Header */}
@@ -1602,54 +1849,40 @@ export default function AgendaInstrutoras({ navigation }) {
         </TouchableOpacity>
       </View>
 
-      {/* Seletor de Instrutora */}
+      {/* Seletor de Instrutora (select elegante) */}
       {instrutoras.length > 1 && (
         <TouchableOpacity
-          style={[styles.instrutoraSelector, { backgroundColor: theme.card }]}
+          style={[styles.instrutoraSelector, { backgroundColor: theme.card, borderColor: theme.primary + '33' }]}
           onPress={() => setShowInstrutoraModal(true)}
+          activeOpacity={0.8}
         >
-          {selectedInstrutora?.foto_perfil_url ? (
-            <Image
-              source={{ uri: selectedInstrutora.foto_perfil_url }}
-              style={styles.instrutoraAvatar}
-            />
-          ) : (
-            <View style={[styles.instrutoraAvatarPlaceholder, { backgroundColor: theme.primary }]}>
-              <Text style={styles.instrutoraIniciais}>
-                {selectedInstrutora?.first_name?.[0] || selectedInstrutora?.email[0] || '?'}
-              </Text>
-            </View>
-          )}
-
+          <Avatar
+            foto={selectedInstrutora?.foto_perfil_url}
+            nome={selectedInstrutora?.first_name || selectedInstrutora?.email}
+            size={44}
+            color={theme.primary}
+          />
           <View style={styles.instrutoraInfo}>
+            <Text style={[styles.instrutoraLabel, { color: theme.textSecondary }]}>INSTRUTORA</Text>
             <Text style={[styles.instrutoraNome, { color: theme.text }]}>
               {selectedInstrutora?.first_name || selectedInstrutora?.email?.split('@')[0] || 'Selecionar'}
             </Text>
-            <Text style={[styles.instrutoraLabel, { color: theme.textSecondary }]}>
-              Toque para trocar instrutora
-            </Text>
           </View>
-
-          <Text style={[styles.instrutoraArrow, { color: theme.textSecondary }]}>{'>'}</Text>
+          <View style={[styles.selectPill, { backgroundColor: theme.primary + '22' }]}>
+            <Text style={[styles.selectPillText, { color: theme.primary }]}>Trocar ▾</Text>
+          </View>
         </TouchableOpacity>
       )}
 
       {/* Instrutora unica (para tipo instrutora) */}
       {instrutoras.length <= 1 && selectedInstrutora && (
         <View style={[styles.instrutoraHeader, { backgroundColor: theme.card }]}>
-          {selectedInstrutora?.foto_perfil_url ? (
-            <Image
-              source={{ uri: selectedInstrutora.foto_perfil_url }}
-              style={styles.instrutoraAvatar}
-            />
-          ) : (
-            <View style={[styles.instrutoraAvatarPlaceholder, { backgroundColor: theme.primary }]}>
-              <Text style={styles.instrutoraIniciais}>
-                {selectedInstrutora?.first_name?.[0] || selectedInstrutora?.email?.[0] || '?'}
-              </Text>
-            </View>
-          )}
-
+          <Avatar
+            foto={selectedInstrutora?.foto_perfil_url}
+            nome={`${selectedInstrutora?.first_name || ''} ${selectedInstrutora?.last_name || ''}`.trim() || selectedInstrutora?.email}
+            size={44}
+            color={theme.primary}
+          />
           <View style={styles.instrutoraInfo}>
             <Text style={[styles.instrutoraNome, { color: theme.text }]}>
               {selectedInstrutora?.first_name} {selectedInstrutora?.last_name}
@@ -1670,7 +1903,7 @@ export default function AgendaInstrutoras({ navigation }) {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={onRefresh}
+            onRefresh={handleRefresh}
             tintColor={theme.primary}
           />
         }
@@ -1712,7 +1945,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -1751,13 +1984,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     margin: 16,
-    padding: 16,
+    padding: 14,
     borderRadius: 16,
+    borderWidth: 1,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
+  },
+
+  selectPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+  },
+  selectPillText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
 
   instrutoraHeader: {
@@ -2280,7 +2524,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   listSummaryItem: {
@@ -2428,8 +2672,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 16,
-    borderRadius: 12,
+    borderRadius: 14,
     marginBottom: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 
   instrutoraModalAvatar: {
@@ -2471,6 +2716,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 4,
     fontWeight: '500',
+  },
+
+  instrutoraSelectBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    marginLeft: 10,
+  },
+
+  instrutoraSelectBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
   },
 
   checkMark: {

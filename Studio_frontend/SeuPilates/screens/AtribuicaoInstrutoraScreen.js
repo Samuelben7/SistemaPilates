@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -34,6 +34,14 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedDia, setSelectedDia] = useState(null);
   const [horariosParaAtribuir, setHorariosParaAtribuir] = useState([]);
+  const [savingHorarioId, setSavingHorarioId] = useState(null);
+  const [savingLote, setSavingLote] = useState(false);
+  const [pendingAdd, setPendingAdd] = useState([]);
+  const [pendingRemove, setPendingRemove] = useState([]);
+  const [salasConfig, setSalasConfig] = useState({ modo: 'livre', salas: [] });
+  const [salaSel, setSalaSel] = useState(null);
+  const savingRef = useRef(false);
+  const selectedDiaRef = useRef(null);
 
   // Extender tema para incluir cores adicionais
   const theme = {
@@ -55,6 +63,17 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
       }
       const instrutoraData = instrutoraResult.data;
       setInstrutora(instrutoraData);
+
+      const eid = await AsyncStorage.getItem('@estudioId');
+      if (eid) {
+        const salasRes = await fetchDetail(`/estudios/${eid}/salas/`);
+        if (salasRes.success && salasRes.data) {
+          setSalasConfig({
+            modo: salasRes.data.modo || 'livre',
+            salas: Array.isArray(salasRes.data.salas) ? salasRes.data.salas : [],
+          });
+        }
+      }
 
       const diasResult = await fetchList('/dias_disponiveis/');
       if (!diasResult.success) {
@@ -81,17 +100,6 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
         const atribuicoesData = atribuicoesResult.data;
         setAtribuicoesExistentes(atribuicoesData);
 
-        if (modalVisible && selectedDia) {
-          const horariosDoDia = horariosData.filter(h => h.dia === selectedDia.id);
-          setHorariosParaAtribuir(
-            horariosDoDia.map(h => ({
-              ...h,
-              jaAtribuido: atribuicoesData.some(
-                a => a.horario === h.id && a.instrutora === instrutoraId
-              ),
-            }))
-          );
-        }
       } else {
         setAtribuicoesExistentes([]);
       }
@@ -110,7 +118,28 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
     loadData();
   };
 
+  const closeModal = () => {
+    if (savingRef.current) return;
+
+    const temAlteracoesPendentes = pendingAdd.length > 0 || pendingRemove.length > 0;
+    setModalVisible(false);
+    selectedDiaRef.current = null;
+    setSelectedDia(null);
+    setHorariosParaAtribuir([]);
+    setPendingAdd([]);
+    setPendingRemove([]);
+
+    if (temAlteracoesPendentes) {
+      Alert.alert(
+        'Atribuição de horários cancelada',
+        'As alterações não foram salvas. Clique em Concluir para aplicar.',
+      );
+    }
+  };
+
   const openModalParaDia = (dia) => {
+    if (savingRef.current) return;
+
     // Filtrar horários deste dia
     const horariosDoDia = horariosDisponiveis.filter(h => h.dia === dia.id);
 
@@ -122,74 +151,89 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
       return { ...horario, jaAtribuido };
     });
 
+    selectedDiaRef.current = dia;
     setSelectedDia(dia);
     setHorariosParaAtribuir(horariosComStatus);
+    setPendingAdd([]);
+    setPendingRemove([]);
+    setSalaSel(null);
     setModalVisible(true);
   };
 
-  const handleAtribuirHorario = async (horario) => {
-    if (horario.jaAtribuido) {
-      // Remover atribuição
-      Alert.alert(
-        'Remover Horário',
-        `Deseja remover este horário da agenda?`,
-        [
-          { text: 'Cancelar', style: 'cancel' },
-          {
-            text: 'Remover',
-            style: 'destructive',
-            onPress: () => removerAtribuicao(horario),
-          },
-        ]
-      );
+  const handleAtribuirHorario = (horario) => {
+    if (savingRef.current) return;
+
+    const diaAtual = selectedDiaRef.current;
+    if (!diaAtual || horario.dia !== diaAtual.id) return;
+
+    const estavaAtribuido = !!horario.jaAtribuido;
+    const id = horario.id;
+
+    if (estavaAtribuido) {
+      if (pendingAdd.includes(id)) {
+        setPendingAdd(prev => prev.filter(x => x !== id));
+      } else {
+        setPendingRemove(prev => prev.includes(id) ? prev : [...prev, id]);
+      }
     } else {
-      // Adicionar atribuição
-      try {
-        const result = await createResource(API_ENDPOINTS.ATRIBUICOES.BASE, {
-          instrutora: instrutoraId,
-          horario: horario.id,
-        });
-
-        if (result.success) {
-          await AsyncStorage.setItem('@cache_needs_update', 'true');
-          await AsyncStorage.setItem('@instrutoras_needs_sync', 'true');
-          console.log('🚩 Flag de sincronização de instrutoras marcada (horário atribuído)');
-
-          loadData();
-        } else {
-          Alert.alert('Erro', result.error || 'Não foi possível atribuir o horário');
-        }
-      } catch (error) {
-        Alert.alert('Erro', 'Falha de conexão');
-        console.error(error);
+      if (pendingRemove.includes(id)) {
+        setPendingRemove(prev => prev.filter(x => x !== id));
+      } else {
+        setPendingAdd(prev => prev.includes(id) ? prev : [...prev, id]);
       }
     }
+
+    setHorariosParaAtribuir(prev =>
+      prev.map(h => h.id === id ? { ...h, jaAtribuido: !estavaAtribuido } : h)
+    );
   };
 
-  const removerAtribuicao = async (horario) => {
+  const salvarLote = async () => {
+    if (savingRef.current) return;
+    if (pendingAdd.length === 0 && pendingRemove.length === 0) {
+      closeModal();
+      return;
+    }
+    if (salasConfig.modo === 'obrigatorio' && pendingAdd.length > 0 && !salaSel) {
+      Alert.alert('Escolha a sala', 'Este estúdio exige uma sala para as atribuições.');
+      return;
+    }
+
+    savingRef.current = true;
+    setSavingLote(true);
+    let ok = false;
     try {
-      const atribuicao = atribuicoesExistentes.find(
-        atrib => atrib.horario === horario.id && atrib.instrutora === instrutoraId
-      );
-
-      if (!atribuicao) return;
-
-      const result = await deleteResource(API_ENDPOINTS.ATRIBUICOES.DETAIL(atribuicao.id));
+      const result = await createResource(API_ENDPOINTS.ATRIBUICOES.BATCH, {
+        instrutora: instrutoraId,
+        adicionar: pendingAdd,
+        remover: pendingRemove,
+        sala_id: salaSel,
+      });
 
       if (result.success) {
         await AsyncStorage.setItem('@cache_needs_update', 'true');
         await AsyncStorage.setItem('@instrutoras_needs_sync', 'true');
-        console.log('🚩 Flag de sincronização de instrutoras marcada (horário removido)');
-
-        Alert.alert('Sucesso!', 'Horário removido da agenda');
-        loadData();
-        setModalVisible(false);
+        console.log('🚩 Lote de atribuições salvo:', pendingAdd.length, 'adições,', pendingRemove.length, 'remoções');
+        ok = true;
       } else {
-        Alert.alert('Erro', result.error || 'Não foi possível remover o horário');
+        Alert.alert('Erro', result.error || 'Não foi possível salvar os horários');
       }
     } catch (error) {
       Alert.alert('Erro', 'Falha de conexão');
       console.error(error);
+    } finally {
+      savingRef.current = false;
+      setSavingLote(false);
+    }
+
+    if (ok) {
+      setPendingAdd([]);
+      setPendingRemove([]);
+      setModalVisible(false);
+      selectedDiaRef.current = null;
+      setSelectedDia(null);
+      setHorariosParaAtribuir([]);
+      loadData();
     }
   };
 
@@ -288,14 +332,18 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
 
   const renderHorarioItem = (horario) => {
     const atrib = !!horario.jaAtribuido;
+    const saving = savingLote || savingHorarioId !== null;
+    const savingThis = savingHorarioId === horario.id;
     return (
       <TouchableOpacity
         key={horario.id}
         style={[
           styles.horarioItem,
           { borderColor: atrib ? theme.success : 'transparent' },
+          saving && !savingThis && { opacity: 0.5 },
         ]}
         onPress={() => handleAtribuirHorario(horario)}
+        disabled={saving}
         activeOpacity={0.7}
       >
         {/* Fundo "vidro fosco" — roxo neutro p/ não atribuído, verde
@@ -349,9 +397,13 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
             },
           ]}
         >
-          <Text style={styles.checkIcon}>
-            {atrib ? '✓' : ''}
-          </Text>
+          {savingThis ? (
+            <ActivityIndicator size="small" color={theme.primary} />
+          ) : (
+            <Text style={styles.checkIcon}>
+              {atrib ? '✓' : ''}
+            </Text>
+          )}
         </View>
       </TouchableOpacity>
     );
@@ -598,7 +650,7 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
         visible={modalVisible}
         animationType="slide"
         transparent={true}
-        onRequestClose={() => setModalVisible(false)}
+        onRequestClose={closeModal}
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { backgroundColor: isDarkMode ? '#1a0e2e' : theme.card }]}>
@@ -608,7 +660,8 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
                 {selectedDia?.dia_nome}
               </Text>
               <TouchableOpacity
-                onPress={() => setModalVisible(false)}
+                onPress={closeModal}
+                disabled={savingLote}
                 style={styles.modalCloseButton}
               >
                 <Text style={[styles.modalCloseText, { color: theme.textSecondary }]}>
@@ -620,6 +673,33 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
             <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
               Selecione os horários para atribuir
             </Text>
+
+            {salasConfig.salas.length > 0 && (
+              <View style={styles.salaArea}>
+                <Text style={[styles.salaLabel, { color: theme.textSecondary }]}>
+                  {salasConfig.modo === 'obrigatorio' ? 'Sala obrigatória' : 'Sala (opcional)'}
+                </Text>
+                <View style={styles.salaRow}>
+                  {salasConfig.modo === 'livre' && (
+                    <TouchableOpacity
+                      onPress={() => setSalaSel(null)}
+                      style={[styles.salaChip, { borderColor: !salaSel ? theme.primary : theme.border, backgroundColor: !salaSel ? theme.primary + '22' : 'transparent' }]}
+                    >
+                      <Text style={{ color: !salaSel ? theme.primary : theme.textSecondary }}>Sem sala</Text>
+                    </TouchableOpacity>
+                  )}
+                  {salasConfig.salas.map((sala) => (
+                    <TouchableOpacity
+                      key={sala.id}
+                      onPress={() => setSalaSel(sala.id)}
+                      style={[styles.salaChip, { borderColor: salaSel === sala.id ? theme.primary : theme.border, backgroundColor: salaSel === sala.id ? theme.primary + '22' : 'transparent' }]}
+                    >
+                      <Text style={{ color: salaSel === sala.id ? theme.primary : theme.text }}>{sala.nome}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+            )}
 
             {/* Lista de Horários */}
             <ScrollView style={styles.modalScroll}>
@@ -636,10 +716,11 @@ export default function AtribuicaoInstrutoraScreen({ route, navigation }) {
 
             {/* Botão Fechar */}
             <TouchableOpacity
-              style={[styles.modalButton, { backgroundColor: theme.primary }]}
-              onPress={() => setModalVisible(false)}
+              onPress={salvarLote}
+              disabled={savingLote}
+              style={[styles.modalButton, { backgroundColor: theme.primary, opacity: savingLote ? 0.6 : 1 }]}
             >
-              <Text style={styles.modalButtonText}>Concluir</Text>
+              <Text style={styles.modalButtonText}>{savingLote ? 'Salvando...' : 'Concluir'}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -664,7 +745,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
     shadowRadius: 3,
-    elevation: 3,
+    elevation: 0,
   },
 
   backButton: {
@@ -716,7 +797,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   instrutoraHeader: {
@@ -799,7 +880,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
 
   diaHeader: {
@@ -964,4 +1045,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
+  salaArea: { paddingHorizontal: 18, paddingTop: 10 },
+  salaLabel: { fontSize: 12, fontWeight: '700', marginBottom: 8, textTransform: 'uppercase' },
+  salaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  salaChip: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
+
 });

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   StyleSheet,
   View,
@@ -6,11 +6,14 @@ import {
   TouchableOpacity,
   Platform,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useTheme } from '../contexts/ThemeContext';
+import { fetchDetail } from '../services/apiService';
 
-const tabs = [
+// Footer do time (dona/instrutora).
+const STAFF_TABS = [
   { id: 'home', label: 'Home', icon: '🏠', screen: 'HomeScreen' },
   { id: 'agenda', label: 'Agenda', icon: '📅', screen: 'AgendaInstrutoras' },
   { id: 'clientes', label: 'Clientes', icon: '👥', screen: 'ListarAlunosScreen' },
@@ -21,6 +24,46 @@ export default function BottomTabBar({ activeTab = 'home' }) {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { isDarkMode, theme, colors } = useTheme();
+
+  const [tipo, setTipo] = useState(null);
+  const [alunoId, setAlunoId] = useState(null);
+  const [temReposicao, setTemReposicao] = useState(false);
+
+  // Lê o papel do usuário.
+  useEffect(() => {
+    (async () => {
+      const kv = Object.fromEntries(await AsyncStorage.multiGet(['@userTipo', '@userId']));
+      setTipo(kv['@userTipo'] || '');
+      setAlunoId(kv['@userId'] || null);
+    })();
+  }, []);
+
+  // Aluno: mostra a aba Reposição só se ele tiver crédito no mês (marcou ausência
+  // dentro do limite). Recarrega ao focar a tela pra ficar dinâmico.
+  useFocusEffect(
+    React.useCallback(() => {
+      let vivo = true;
+      if (tipo === 'aluno' && alunoId) {
+        fetchDetail(`/alunos/${alunoId}/reposicoes/`)
+          .then((res) => {
+            if (vivo) setTemReposicao(res.success && Array.isArray(res.data) && res.data.length > 0);
+          })
+          .catch(() => {});
+      }
+      return () => { vivo = false; };
+    }, [tipo, alunoId])
+  );
+
+  const tabs =
+    tipo === 'aluno'
+      ? [
+          { id: 'painel', label: 'Meu Painel', icon: '🏠', screen: 'AlunoPainelScreen' },
+          ...(temReposicao
+            ? [{ id: 'reposicao', label: 'Reposição', icon: '🔁', screen: 'AlunoPainelScreen' }]
+            : []),
+          { id: 'perfil', label: 'Meu Perfil', icon: '👤', screen: 'EditProfileScreen' },
+        ]
+      : STAFF_TABS.filter((tab) => tipo === 'estudio' || tab.id !== 'financeiro');
 
   // Padding inferior considerando safe area
   const paddingBottom = Math.max(insets.bottom, Platform.OS === 'android' ? 10 : 0);
@@ -87,7 +130,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: -3 },
     shadowOpacity: 0.1,
     shadowRadius: 4,
-    elevation: 10,
+    elevation: 0,
   },
 
   tabButton: {

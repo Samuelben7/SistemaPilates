@@ -119,4 +119,16 @@ impl RedisCache {
         let v: Option<String> = conn.get(key).await.context("erro no raw_get_str")?;
         Ok(v)
     }
+
+    /// Incrementa contador e devolve o novo valor. Se a chave não existe,
+    /// é criada como 0 antes do INCR (atomicamente).
+    pub async fn incr(&self, key: &str) -> anyhow::Result<i64> {
+        let mut conn = self.conn.clone();
+        let n: i64 = redis::cmd("INCR")
+            .arg(key)
+            .query_async(&mut conn)
+            .await
+            .context("erro no INCR")?;
+        Ok(n)
+    }
 }

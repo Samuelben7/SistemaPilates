@@ -1,16 +1,17 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
+import React, { createContext, useState, useContext, useEffect, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const ThemeContext = createContext();
 
 export const colors = {
   dark: {
-    background: '#2c2c2e',
-    card: '#3a3a3c',
+    // Tema escuro "mova": roxo neon + vidro (as telas envolvem em AuthBackground).
+    background: '#0d0616',
+    card: 'rgba(255,255,255,0.07)',
     text: '#ffffff',
     textSecondary: '#a8a8a8',
-    primary: '#00c853',
-    border: '#5a5a5c',
+    primary: '#8b3dff',
+    border: 'rgba(168,85,247,0.30)',
     accent: '#ff9500',
   },
   light: {
@@ -27,6 +28,9 @@ export const colors = {
 export function ThemeProvider({ children }) {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  // White-label: cor primária do estudio (se houver). Lê do AsyncStorage;
+  // atualizada quando o Splash/Login salva.
+  const [estudioCor, setEstudioCor] = useState(null);
 
   // Carregar tema salvo ao iniciar
   useEffect(() => {
@@ -38,6 +42,10 @@ export function ThemeProvider({ children }) {
       const savedTheme = await AsyncStorage.getItem('@theme');
       if (savedTheme !== null) {
         setIsDarkMode(savedTheme === 'dark');
+      }
+      const savedCor = await AsyncStorage.getItem('@estudioCor');
+      if (savedCor && /^#[0-9A-Fa-f]{6}$/.test(savedCor)) {
+        setEstudioCor(savedCor);
       }
     } catch (error) {
       console.log('Erro ao carregar tema:', error);
@@ -56,10 +64,26 @@ export function ThemeProvider({ children }) {
     }
   };
 
-  const theme = isDarkMode ? colors.dark : colors.light;
+  // `theme` base (do light/dark) com override da cor primária do estudio
+  // (white-label). Tudo que tem `primary` no código vai usar essa cor.
+  const theme = useMemo(() => {
+    const base = isDarkMode ? colors.dark : colors.light;
+    if (!estudioCor) return base;
+    return { ...base, primary: estudioCor };
+  }, [isDarkMode, estudioCor]);
 
   return (
-    <ThemeContext.Provider value={{ isDarkMode, toggleTheme, theme, colors, isLoading }}>
+    <ThemeContext.Provider
+      value={{
+        isDarkMode,
+        toggleTheme,
+        theme,
+        colors,
+        isLoading,
+        estudioCor,
+        setEstudioCor,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );
